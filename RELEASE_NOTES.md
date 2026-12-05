@@ -1,37 +1,22 @@
-﻿# TimeBlock Launcher 1.0.0
+﻿# TimeBlock Launcher 1.0.1
 
-Primera versiÃ³n estable de **TimeBlock Launcher**, un launcher de Minecraft Java
-con instancias independientes, Fabric/Forge/NeoForge, modo offline y cuenta
-Microsoft.
+Actualización de **TimeBlock Launcher**.
 
 ## Novedades
 
-- Nombre e icono nuevos: **TimeBlock Launcher**.
-- MigraciÃ³n automÃ¡tica de `%APPDATA%\PyLaunch` a `%APPDATA%\TimeBlockLauncher`
-  (conserva instancias y ajustes).
-- Cuenta Microsoft con device code (Xbox Live, XSTS, Minecraft Services).
-- El refresh token de Microsoft se guarda cifrado con **DPAPI** en Windows.
-- Exportar/importar instancias en `.zip`.
-- DiagnÃ³stico de errores al cerrar el juego.
-- Aviso de actualizaciones con **Ver novedades** / **Omitir**.
+- **Skin personalizada (offline):** puedes elegir un PNG en *Editar instancia* y el launcher lo aplica para CustomSkinLoader.
+- Se copia automáticamente a `CustomSkinLoader/LocalSkin/skins/<usuario>.png` al guardar/lanzar.
+- Nota: en modo offline necesitas instalar **CustomSkinLoader** (Fabric/Forge/NeoForge) para ver la skin en el juego.
 
-## InstalaciÃ³n
+## Instalación
 
-1. Descarga y descomprime `TimeBlockLauncher-1.0.0-win64.zip`.
+1. Descarga y descomprime `TimeBlockLauncher-1.0.1-win64.zip`.
 2. Ejecuta `TimeBlockLauncher.exe`.
-3. Opcional: crea `portable.txt` junto al `.exe` para guardar los datos en la
-   carpeta `data`.
 
-## Requisitos
-
-- Windows 10/11 de 64 bits.
-- ConexiÃ³n a Internet para descargar versiones, assets y mods la primera vez.
-- Java se puede detectar o descargar desde el propio launcher.
-
-## VerificaciÃ³n
+## Verificación
 
 SHA-256 del ZIP:
 
 ```
-f7fbcc966f4ad276e03c02381b189ce05de864f04d71f6cdf6873e114f66cbb4
+e29546bd3e8191d63a72bbc50c40abb041a61c3387fa079c99f74a1f9d71e15e
 ```

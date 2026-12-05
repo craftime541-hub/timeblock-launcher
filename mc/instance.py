@@ -25,6 +25,7 @@ class Instance:
     username: str = "Steve"
     memory: str = "2G"
     java: str | None = None
+    skin: str | None = None
     created: str = field(default_factory=_now)
     last_played: str | None = None
     base_dir: Path = field(default=Path("."), repr=False, compare=False)
@@ -76,6 +77,7 @@ class Instance:
             "username": self.username,
             "memory": self.memory,
             "java": self.java,
+            "skin": self.skin,
             "created": self.created,
             "last_played": self.last_played,
         }

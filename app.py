@@ -405,6 +405,18 @@ class LaunchWorker(QThread):
 
     def run(self) -> None:
         try:
+            if self.instance.skin:
+                try:
+                    from mc import skin as skin_service
+
+                    skin_service.apply_local_skin(
+                        self.instance,
+                        Path(self.instance.skin),
+                        username=self.instance.username,
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    self.message.emit(f"No se pudo aplicar la skin local: {exc}")
+
             account = dict(self.account) if self.account else None
             plan = prepare_launch(
                 self.app,
@@ -896,6 +908,22 @@ class EditInstanceDialog(QDialog):
         self.memory_combo.addItems(["1G", "2G", "4G", "6G", "8G", "12G", "16G"])
         self.memory_combo.setCurrentText(instance.memory)
         self.java_row = JavaPathRow(instance.java or "")
+        self.skin_path: str | None = instance.skin
+        self.skin_status = QLabel()
+        self.skin_status.setObjectName("hint")
+        self.skin_status.setWordWrap(True)
+        self._refresh_skin_status()
+        self.skin_pick_btn = QPushButton("Elegir PNG…")
+        self.skin_pick_btn.clicked.connect(self._pick_skin)
+        self.skin_clear_btn = QPushButton("Quitar")
+        self.skin_clear_btn.clicked.connect(self._clear_skin)
+        skin_row = QWidget()
+        skin_layout = QHBoxLayout(skin_row)
+        skin_layout.setContentsMargins(0, 0, 0, 0)
+        skin_layout.setSpacing(8)
+        skin_layout.addWidget(self.skin_pick_btn)
+        skin_layout.addWidget(self.skin_clear_btn)
+        skin_layout.addStretch(1)
 
         title = QLabel("Editar instancia")
         title.setObjectName("dialogTitle")
@@ -919,6 +947,8 @@ class EditInstanceDialog(QDialog):
         form.addRow("Usuario (offline)", self.username_edit)
         form.addRow("Memoria", self.memory_combo)
         form.addRow("Java (opcional)", self.java_row)
+        form.addRow("Skin", skin_row)
+        form.addRow("", self.skin_status)
 
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok
@@ -940,12 +970,38 @@ class EditInstanceDialog(QDialog):
         layout.addLayout(form)
         layout.addWidget(buttons)
 
+    def _refresh_skin_status(self) -> None:
+        if self.skin_path:
+            name = Path(self.skin_path).name
+            self.skin_status.setText(f"Skin seleccionada: {name}")
+        else:
+            self.skin_status.setText(
+                "Opcional. En modo offline necesitas CustomSkinLoader (Fabric/Forge/NeoForge)."
+            )
+
+    def _pick_skin(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Elegir skin (PNG)",
+            str(Path.home()),
+            "Imagen PNG (*.png);;Todos los archivos (*)",
+        )
+        if not path:
+            return
+        self.skin_path = path
+        self._refresh_skin_status()
+
+    def _clear_skin(self) -> None:
+        self.skin_path = None
+        self._refresh_skin_status()
+
     def values(self) -> dict:
         return {
             "name": self.name_edit.text().strip() or self.instance.name,
             "username": self.username_edit.text().strip() or "Steve",
             "memory": normalize_memory(self.memory_combo.currentText()) or "2G",
             "java": self.java_row.value() or None,
+            "skin": self.skin_path,
         }
 
     def accept(self) -> None:
@@ -2354,7 +2410,8 @@ class MainWindow(QMainWindow):
         self.title.setToolTip(instance.name)
         apply_badge(self.mc_badge, f"Minecraft {instance.mc_version}", None)
         apply_badge(self.loader_badge, loader_label(instance), instance.loader)
-        self._meta_full = f"Carpeta  ·  {instance.base_dir}"
+        skin = Path(instance.skin).name if instance.skin else "sin skin"
+        self._meta_full = f"Carpeta  ·  {instance.base_dir}  ·  Skin: {skin}"
         self._refresh_meta()
         self.meta.setToolTip(str(instance.base_dir))
         self._update_stats(instance)
@@ -3254,9 +3311,29 @@ class MainWindow(QMainWindow):
         instance.username = values["username"]
         instance.memory = values["memory"]
         instance.java = values["java"]
+        instance.skin = values.get("skin") or None
         instance.save()
+
+        skin_message = ""
+        try:
+            from mc import skin as skin_service
+
+            if instance.skin:
+                destination = skin_service.apply_local_skin(
+                    instance, Path(instance.skin), username=instance.username
+                )
+                skin_message = f" Skin local aplicada: {destination.name}."
+                if not skin_service.installed_csl(instance):
+                    skin_message += (
+                        " Instala CustomSkinLoader desde Mods para verla en el juego."
+                    )
+            else:
+                skin_service.remove_local_skin(instance, username=instance.username)
+        except Exception as exc:  # noqa: BLE001
+            skin_message = f" No se pudo aplicar la skin: {exc}"
+
         self.load_instances(instance.id)
-        self.append_log(f"Instancia '{instance.name}' actualizada.")
+        self.append_log(f"Instancia '{instance.name}' actualizada.{skin_message}")
         self.status.setText("Cambios guardados.")
 
     def duplicate_instance(self) -> None:
@@ -3275,7 +3352,9 @@ class MainWindow(QMainWindow):
                 memory=source.memory,
                 java=source.java,
             )
-            for folder in ("mods", "config", "resourcepacks", "shaderpacks"):
+            copy.skin = source.skin
+            copy.save()
+            for folder in ("mods", "config", "resourcepacks", "shaderpacks", "CustomSkinLoader"):
                 origin = source.game_dir / folder
                 if origin.exists():
                     shutil.copytree(
