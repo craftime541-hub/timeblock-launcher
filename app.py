@@ -912,17 +912,28 @@ class EditInstanceDialog(QDialog):
         self.skin_status = QLabel()
         self.skin_status.setObjectName("hint")
         self.skin_status.setWordWrap(True)
+        self.skin_preview = QLabel()
+        self.skin_preview.setFixedSize(96, 96)
+        self.skin_preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.skin_preview.setStyleSheet("background:#11141c; border:1px solid #2a3142; border-radius:10px;")
         self._refresh_skin_status()
         self.skin_pick_btn = QPushButton("Elegir PNG…")
         self.skin_pick_btn.clicked.connect(self._pick_skin)
         self.skin_clear_btn = QPushButton("Quitar")
         self.skin_clear_btn.clicked.connect(self._clear_skin)
+        skin_buttons = QWidget()
+        skin_buttons_layout = QVBoxLayout(skin_buttons)
+        skin_buttons_layout.setContentsMargins(0, 0, 0, 0)
+        skin_buttons_layout.setSpacing(8)
+        skin_buttons_layout.addWidget(self.skin_pick_btn)
+        skin_buttons_layout.addWidget(self.skin_clear_btn)
+        skin_buttons_layout.addStretch(1)
         skin_row = QWidget()
         skin_layout = QHBoxLayout(skin_row)
         skin_layout.setContentsMargins(0, 0, 0, 0)
-        skin_layout.setSpacing(8)
-        skin_layout.addWidget(self.skin_pick_btn)
-        skin_layout.addWidget(self.skin_clear_btn)
+        skin_layout.setSpacing(10)
+        skin_layout.addWidget(self.skin_preview)
+        skin_layout.addWidget(skin_buttons, 1)
         skin_layout.addStretch(1)
 
         title = QLabel("Editar instancia")
@@ -978,6 +989,13 @@ class EditInstanceDialog(QDialog):
             self.skin_status.setText(
                 "Opcional. En modo offline necesitas CustomSkinLoader (Fabric/Forge/NeoForge)."
             )
+        try:
+            from mc.skin import render_skin_preview
+
+            pixmap = render_skin_preview(self.skin_path, size=96)
+            self.skin_preview.setPixmap(pixmap)
+        except Exception:
+            self.skin_preview.setText("Sin vista")
 
     def _pick_skin(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
@@ -2204,6 +2222,10 @@ class MainWindow(QMainWindow):
 
         top = QHBoxLayout()
         top.setSpacing(10)
+        self.skin_preview_main = QLabel()
+        self.skin_preview_main.setFixedSize(56, 56)
+        self.skin_preview_main.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.skin_preview_main.setStyleSheet("background:#11141c; border:1px solid #2a3142; border-radius:8px;")
         self.title = QLabel("")
         self.title.setObjectName("title")
         self.title.setTextFormat(Qt.TextFormat.PlainText)
@@ -2212,6 +2234,7 @@ class MainWindow(QMainWindow):
         )
         self.mc_badge = QLabel()
         self.loader_badge = QLabel()
+        top.addWidget(self.skin_preview_main)
         top.addWidget(self.title, 1)
         badges = QHBoxLayout()
         badges.setSpacing(8)
@@ -2565,6 +2588,18 @@ class MainWindow(QMainWindow):
         self._meta_full = f"Carpeta  ·  {instance.base_dir}  ·  Skin: {skin}"
         self._refresh_meta()
         self.meta.setToolTip(str(instance.base_dir))
+        try:
+            from mc.skin import render_skin_preview
+
+            source = instance.skin
+            if not source:
+                # Usa la skin local aplicada si existe.
+                candidate = instance.game_dir / "CustomSkinLoader" / "LocalSkin" / "skins" / f"{instance.username}.png"
+                if candidate.is_file():
+                    source = str(candidate)
+            self.skin_preview_main.setPixmap(render_skin_preview(source, size=56))
+        except Exception:
+            self.skin_preview_main.setText("")
         self._update_stats(instance)
         self.more_btn.setMenu(self._instance_menu(instance))
         self.setWindowTitle(f"{instance.name} · {APP_NAME}")
