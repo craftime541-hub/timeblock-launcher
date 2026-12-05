@@ -1,0 +1,8 @@
+__pycache__/
+*.py[cod]
+minecraft/
+*.part
+.venv/
+build/
+dist/
+*.spec.local

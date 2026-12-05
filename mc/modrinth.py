@@ -1,0 +1,379 @@
+"""Cliente de la API de Modrinth para buscar e instalar mods.
+
+Usa ``https://api.modrinth.com/v2`` con una user agent identificable. Las
+operaciones de descarga escriben el jar en la carpeta ``mods`` de la
+instancia.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import urllib.parse
+import urllib.request
+from dataclasses import dataclass, field
+from pathlib import Path
+
+MODRACK_API = "https://api.modrinth.com/v2"
+USER_AGENT = "TimeBlockLauncher/1.0.0 (+https://github.com/)"
+TIMEOUT = 30
+
+# Dependencias que no son mods descargables de Modrinth.
+_SYSTEM_DEPS = {
+    "minecraft",
+    "java",
+    "forge",
+    "neoforge",
+    "fabricloader",
+    "quiltloader",
+    "optifine",
+    "rift",
+    "liteloader",
+}
+
+
+class ModrinthError(RuntimeError):
+    """Error de red o respuesta inesperada de la API de Modrinth."""
+
+
+@dataclass
+class ModProject:
+    id: str
+    slug: str
+    title: str
+    description: str = ""
+    author: str = ""
+    downloads: int = 0
+    icon_url: str = ""
+    versions_count: int = 0
+    loaders: list[str] = field(default_factory=list)
+    game_versions: list[str] = field(default_factory=list)
+
+
+@dataclass
+class ModVersion:
+    version_id: str
+    project_id: str
+    slug: str
+    version_number: str
+    game_versions: list[str] = field(default_factory=list)
+    loaders: list[str] = field(default_factory=list)
+    files: list[dict] = field(default_factory=list)
+    title: str = ""
+    icon_url: str = ""
+    description: str = ""
+
+    @property
+    def file(self) -> dict | None:
+        return self.files[0] if self.files else None
+
+    def compatible_with(self, game_version: str, loader: str) -> bool:
+        # Coincidencia exacta: "1.21.1" no debe matchear "1.21.11".
+        target = game_version.strip().lower()
+        if target not in {version.strip().lower() for version in self.game_versions}:
+            return False
+        return loader.lower() in {name.lower() for name in self.loaders}
+
+
+def _get(path: str, params: dict | None = None) -> dict:
+    query = urllib.parse.urlencode(params or {})
+    url = f"{MODRACK_API}{path}?{query}" if query else f"{MODRACK_API}{path}"
+    request = urllib.request.Request(
+        url, headers={"User-Agent": USER_AGENT, "Accept": "application/json"}
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=TIMEOUT) as response:
+            return json.loads(response.read().decode("utf-8"))
+    except Exception as exc:  # noqa: BLE001
+        raise ModrinthError(f"No se pudo contactar con Modrinth: {exc}") from exc
+
+
+def _sort_key(version: ModVersion) -> tuple:
+    numbers: list[int] = []
+    for part in re.split(r"[.-]", version.version_number):
+        numbers.append(int(part) if part.isdigit() else 0)
+    return (tuple(numbers), version.version_id)
+
+
+def _project_from_hit(hit: dict) -> ModProject | None:
+    project = hit.get("project") or hit
+    if not project.get("id"):
+        return None
+    authors = hit.get("authors") or [project.get("author") or {}]
+    return ModProject(
+        id=project["id"],
+        slug=project.get("slug") or "",
+        title=project.get("title") or "",
+        description=project.get("description") or "",
+        author=(authors[0] or {}).get("username") or project.get("author") or "",
+        downloads=int(project.get("downloads") or hit.get("downloads") or 0),
+        icon_url=project.get("icon_url") or "",
+        versions_count=len(project.get("versions") or []),
+        loaders=list(project.get("loaders") or []),
+        game_versions=list(project.get("game_versions") or []),
+    )
+
+
+def _hit_version(hit: dict) -> ModVersion | None:
+    version_id = hit.get("latest_version")
+    if not version_id:
+        return None
+    version = _get(f"/version/{version_id}")
+    if not version.get("id") or not version.get("project_id"):
+        return None
+    files = version.get("files") or []
+    if not files:
+        return None
+    return ModVersion(
+        version_id=version["id"],
+        project_id=version["project_id"],
+        slug=version.get("slug") or hit.get("slug") or "",
+        version_number=version.get("version_number") or "",
+        game_versions=list(version.get("game_versions") or []),
+        loaders=list(version.get("loaders") or []),
+        files=list(files),
+        title=hit.get("title") or hit.get("slug") or "",
+        icon_url=hit.get("icon_url") or "",
+        description=hit.get("description") or "",
+    )
+
+
+def search_mods(
+    query: str, game_version: str, loader: str, limit: int = 20
+) -> list[ModVersion]:
+    """Busca mods compatibles con la versión y loader indicados."""
+    facets = [
+        ["project_type:mod"],
+        [f"versions:{game_version}"],
+        [f"loaders:{loader}"],
+    ]
+    data = _get(
+        "/search",
+        {"query": query, "limit": str(limit), "facets": json.dumps(facets)},
+    )
+    results: list[ModVersion] = []
+    seen: set[str] = set()
+    for hit in data.get("hits") or []:
+        version = _hit_version(hit)
+        if version is None or not version.compatible_with(game_version, loader):
+            continue
+        if version.project_id in seen:
+            continue
+        seen.add(version.project_id)
+        results.append(version)
+    return results
+
+
+def get_mod(slug: str) -> ModProject | None:
+    try:
+        data = _get(f"/project/{slug}")
+    except ModrinthError:
+        return None
+    if not data.get("id"):
+        return None
+    authors = data.get("authors") or [{}]
+    return ModProject(
+        id=data["id"],
+        slug=data.get("slug") or slug,
+        title=data.get("title") or slug,
+        description=data.get("description") or "",
+        author=(authors[0] or {}).get("username") or "",
+        downloads=int(data.get("downloads") or 0),
+        icon_url=data.get("icon_url") or "",
+        versions_count=len(data.get("versions") or []),
+        loaders=list(data.get("loaders") or []),
+        game_versions=list(data.get("game_versions") or []),
+    )
+
+
+def get_project_versions(project_id: str) -> list[ModVersion]:
+    """Todas las versiones publicadas de un proyecto de Modrinth."""
+    project = _get(f"/project/{project_id}")
+    versions: list[ModVersion] = []
+    for version_id in list(project.get("versions") or []):
+        try:
+            version = _get(f"/version/{version_id}")
+        except ModrinthError:
+            continue
+        files = version.get("files") or []
+        versions.append(
+            ModVersion(
+                version_id=version.get("id") or version_id,
+                project_id=project_id,
+                slug=version.get("slug") or project.get("slug") or project_id,
+                version_number=version.get("version_number") or "",
+                game_versions=list(version.get("game_versions") or []),
+                loaders=list(version.get("loaders") or []),
+                files=list(files),
+            )
+        )
+    return versions
+
+
+def install_optifine(
+    loader: str, game_version: str, mods_dir: Path
+) -> tuple[str, Path] | None:
+    """Instala OptiFine para el loader indicado dentro de la instancia.
+
+    Devuelve ``(slug, ruta_jar)`` o ``None`` si no hay una versión
+    compatible. OptiFine se distribuye como un mod más del loader
+    (Fabric, Forge o NeoForge).
+    """
+    slug = f"optifine-for-{loader}"
+    project = get_mod(slug)
+    if project is None:
+        return None
+    versions = [
+        version
+        for version in get_project_versions(project.id)
+        if version.compatible_with(game_version, loader)
+    ]
+    if not versions:
+        return None
+    version = sorted(versions, key=_sort_key, reverse=True)[0]
+    files = [item for item in version.files if str(item.get("filename") or "").lower().endswith(".jar")]
+    if not files:
+        raise ModrinthError(f"El mod {version.slug} no tiene un jar de descarga para {game_version}.")
+    version.files = files
+    path = install_version(version, mods_dir)
+    return (project.slug, path)
+
+
+def download_file(version_id: str, project_id: str, destination: Path) -> Path:
+    version = _get(f"/version/{version_id}")
+    files = version.get("files") or []
+    if not files:
+        raise ModrinthError("La versión no tiene archivos")
+    chosen = files[0]
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    request = urllib.request.Request(
+        chosen.get("url") or "", headers={"User-Agent": USER_AGENT}
+    )
+    with urllib.request.urlopen(request, timeout=180) as response:
+        destination.write_bytes(response.read())
+    return destination
+
+
+def install_version(version: ModVersion, mods_dir: Path) -> Path:
+    """Descarga la versión seleccionada y la copia en ``mods_dir``."""
+    if not version.file:
+        raise ModrinthError("No se encontró el archivo de la versión")
+    filename = version.file.get("filename") or f"{version.slug}-{version.version_number}.jar"
+    destination = mods_dir / filename
+    path = download_file(version.version_id, version.project_id, destination)
+    if not path.exists():
+        raise ModrinthError(f"No se descargó el mod {version.slug}")
+    return path
+
+
+def _load_mod_metadata(jar_path: Path) -> dict | None:
+    """Lee fabric.mod.json / mods.toml dentro de un jar."""
+    import zipfile
+
+    try:
+        with zipfile.ZipFile(jar_path) as archive:
+            for name in ("fabric.mod.json", "META-INF/mods.toml", "mcmod.info"):
+                if name in archive.namelist():
+                    with archive.open(name) as fh:
+                        data = json.loads(fh.read().decode("utf-8"))
+                    return data
+    except Exception:  # noqa: BLE001
+        return None
+    return None
+
+
+def _dependency_ids_from_metadata(meta: dict) -> set[str]:
+    deps: set[str] = set()
+
+    def add(value) -> None:
+        if value:
+            deps.add(str(value).lower())
+
+    # fabric.mod.json: "depends": {"fabric-api": "*"} (dict) o lista de dicts
+    depends = meta.get("depends")
+    if isinstance(depends, dict):
+        for dep_id in depends:
+            add(dep_id)
+    elif isinstance(depends, list):
+        for dep in depends:
+            add(dep.get("id") if isinstance(dep, dict) else dep)
+
+    # Forge mods.toml: [[dependencies]] modId=...
+    # mcmod.info antiguo: "dependencies": ["modid", ...]
+    for dep in meta.get("dependencies") or []:
+        if isinstance(dep, dict):
+            add(dep.get("modId") or dep.get("modid") or dep.get("id"))
+        else:
+            add(dep)
+
+    # mcmod.info antiguo: "dependencies": ["modid", ...]
+    return deps
+
+
+def scan_installed_mods(mods_dir: Path) -> list[dict]:
+    """Escanea los mods instalados y devuelve sus metadatos básicos."""
+    installed: list[dict] = []
+    if not mods_dir.exists():
+        return installed
+    for jar in mods_dir.glob("*.jar"):
+        meta = _load_mod_metadata(jar)
+        if not meta:
+            continue
+        mod_id = (meta.get("id") or meta.get("modId") or jar.stem).lower()
+        name = meta.get("name") or jar.stem
+        deps = _dependency_ids_from_metadata(meta)
+        installed.append({"id": mod_id, "name": name, "path": jar, "deps": deps})
+    return installed
+
+
+def find_missing_dependencies(mods_dir: Path) -> list[dict]:
+    """Devuelve las dependencias requeridas que no están instaladas."""
+    installed = scan_installed_mods(mods_dir)
+    present = {m["id"] for m in installed}
+    missing: set[str] = set()
+    for mod in installed:
+        for dep in mod["deps"]:
+            if dep in present or dep in _SYSTEM_DEPS:
+                continue
+            missing.add(dep)
+    return sorted(missing)
+
+
+def install_missing_dependencies(
+    mods_dir: Path, missing: list[str], game_version: str, loader: str
+) -> tuple[list[Path], list[str]]:
+    """Instala dependencias faltantes desde Modrinth.
+
+    Devuelve ``(descargadas, no_encontradas)``.
+    """
+    installed_paths: list[Path] = []
+    not_found: list[str] = []
+    installed = {m["id"] for m in scan_installed_mods(mods_dir)}
+    for dep_id in missing:
+        if dep_id in installed:
+            continue
+        try:
+            project = get_mod(dep_id)
+            if project is None:
+                not_found.append(dep_id)
+                continue
+            versions = [
+                v
+                for v in get_project_versions(project.id)
+                if v.compatible_with(game_version, loader)
+            ]
+            if not versions:
+                not_found.append(dep_id)
+                continue
+            version = sorted(versions, key=_sort_key, reverse=True)[0]
+            jars = [f for f in version.files if str(f.get("filename") or "").lower().endswith(".jar")]
+            if not jars:
+                not_found.append(dep_id)
+                continue
+            version.files = jars
+            path = install_version(version, mods_dir)
+            installed_paths.append(path)
+            installed.add(dep_id)
+        except Exception:  # noqa: BLE001
+            not_found.append(dep_id)
+    return installed_paths, not_found
