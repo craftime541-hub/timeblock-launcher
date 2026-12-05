@@ -1,15 +1,18 @@
-﻿# TimeBlock Launcher 1.0.2
+﻿# TimeBlock Launcher 1.0.3
 
 Actualización de **TimeBlock Launcher**.
 
 ## Novedades
 
-- **Autoactualización dentro del launcher:** ahora puedes descargar e instalar la nueva versión desde el propio aviso (con verificación SHA-256 y reinicio automático).
-- Skin personalizada offline (1.0.1): elegir PNG en *Editar instancia* para usar con CustomSkinLoader.
+- **Gestor de mods mejorado:** activar/desactivar mods sin borrarlos (`.jar.disabled`).
+- **Actualizar todo** para mods instalados (vía Modrinth).
+- **Arrastrar y soltar** archivos `.jar` para agregarlos a la instancia.
+- Lista con estado activo/desactivado y contador.
+- Autoactualización dentro del launcher con verificación SHA-256 (1.0.2).
 
 ## Instalación
 
-1. Descarga y descomprime `TimeBlockLauncher-1.0.2-win64.zip`.
+1. Descarga y descomprime `TimeBlockLauncher-1.0.3-win64.zip`.
 2. Ejecuta `TimeBlockLauncher.exe`.
 
 ## Verificación
@@ -17,5 +20,5 @@ Actualización de **TimeBlock Launcher**.
 SHA-256 del ZIP:
 
 ```
-7c219153b15b3020afa43696473ae30c21e37b635ee50bc43b43f2da1da24ae6
+e29a4e0c8a6219373fdea733a520d7e8b847d6689be28b2db648f87426a15670
 ```

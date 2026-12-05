@@ -1435,6 +1435,9 @@ class ModsWorker(QThread):
         version = self.pending_install
         self.pending_install = None
         if version is not None:
+            if version is False:
+                self.install_failed.emit("No se encontró una actualización compatible en Modrinth.")
+                return
             try:
                 path = install_version(version, self.instance.mods_dir)
             except Exception as exc:  # noqa: BLE001
@@ -1503,8 +1506,10 @@ class ModsDialog(QDialog):
         title.setObjectName("dialogTitle")
         hint = QLabel(
             "Busca en Modrinth y añade mods a esta instancia. Fabric, Forge y "
-            "NeoForge cargan los mods y sus dependencias automáticamente."
+            "NeoForge cargan los mods y sus dependencias automáticamente. "
+            "También puedes arrastrar archivos .jar aquí."
         )
+        self.setAcceptDrops(True)
         hint.setObjectName("hint")
         hint.setWordWrap(True)
 
@@ -1539,9 +1544,15 @@ class ModsDialog(QDialog):
         self.installed_list = QListWidget()
         self.installed_list.setSelectionMode(QListWidget.SelectionMode.SingleSelection)
 
+        self.toggle_btn = QPushButton("Activar/Desactivar")
+        self.toggle_btn.setObjectName("ghost")
+        self.toggle_btn.clicked.connect(self._on_toggle)
         self.update_btn = QPushButton("Actualizar")
         self.update_btn.setObjectName("ghost")
         self.update_btn.clicked.connect(self._on_update)
+        self.update_all_btn = QPushButton("Actualizar todo")
+        self.update_all_btn.setObjectName("ghost")
+        self.update_all_btn.clicked.connect(self._on_update_all)
         self.remove_btn = QPushButton("Eliminar")
         self.remove_btn.setObjectName("ghost")
         self.remove_btn.clicked.connect(self._on_remove)
@@ -1573,7 +1584,9 @@ class ModsDialog(QDialog):
         install_row = QHBoxLayout()
         install_row.setSpacing(8)
         install_row.addWidget(self.install_btn)
+        install_row.addWidget(self.toggle_btn)
         install_row.addWidget(self.update_btn)
+        install_row.addWidget(self.update_all_btn)
         install_row.addWidget(self.remove_btn)
         install_row.addWidget(self.open_btn)
         install_row.addStretch(1)
@@ -1589,14 +1602,31 @@ class ModsDialog(QDialog):
     def _refresh_installed(self) -> None:
         self.installed_list.clear()
         mods_dir = self.instance.mods_dir
-        count = 0
+        enabled = 0
+        disabled = 0
         if mods_dir.exists():
-            for jar in sorted(mods_dir.glob("*.jar")):
-                self.installed_list.addItem(jar.name)
-                count += 1
-        if count == 0:
+            files = list(mods_dir.glob("*.jar")) + list(mods_dir.glob("*.jar.disabled"))
+            for jar in sorted(files, key=lambda p: p.name.lower()):
+                name = jar.name
+                is_disabled = name.lower().endswith(".jar.disabled")
+                label = name
+                if is_disabled:
+                    label = f"[Desactivado] {name[:-len('.disabled')]}"
+                    disabled += 1
+                else:
+                    enabled += 1
+                item = QListWidgetItem(label)
+                item.setData(Qt.ItemDataRole.UserRole, str(jar))
+                if is_disabled:
+                    item.setForeground(QColor("#8b93a7"))
+                self.installed_list.addItem(item)
+        total = enabled + disabled
+        if total == 0:
             self.installed_list.addItem("Sin mods instalados.")
-        self.installed_label.setText(f"Mods instalados ({count})")
+        detail = f"{enabled} activos"
+        if disabled:
+            detail += f", {disabled} desactivados"
+        self.installed_label.setText(f"Mods instalados ({total} · {detail})")
         QTimer.singleShot(0, self._check_dependencies)
 
     def _check_dependencies(self) -> None:
@@ -1644,7 +1674,13 @@ class ModsDialog(QDialog):
         item = self.installed_list.item(row)
         if not item:
             return None
-        return self.instance.mods_dir / item.text()
+        data = item.data(Qt.ItemDataRole.UserRole)
+        if data:
+            return Path(str(data))
+        name = item.text()
+        if name == "Sin mods instalados.":
+            return None
+        return self.instance.mods_dir / name
 
     # ------------------------------------------------------------ search
     def _on_query_changed(self, text: str) -> None:
@@ -1790,6 +1826,13 @@ class ModsDialog(QDialog):
         if not path or not path.exists():
             QMessageBox.information(self, "Actualización", "Selecciona un mod instalado.")
             return
+        if path.name.lower().endswith(".jar.disabled"):
+            QMessageBox.information(self, "Actualización", "Activa el mod antes de actualizarlo.")
+            return
+        version = _update_version_for(self.instance, path)
+        if version is None:
+            QMessageBox.information(self, "Actualización", "No se encontró una actualización compatible en Modrinth.")
+            return
         worker = self._take_worker()
         if worker is not None:
             return
@@ -1799,7 +1842,7 @@ class ModsDialog(QDialog):
         self._worker.install_done.connect(self._on_install_done)
         self._worker.install_failed.connect(self._on_install_failed)
         self._worker.finished.connect(self._worker.deleteLater)
-        self._worker.pending_install = _update_version_for(self.instance, path)
+        self._worker.pending_install = version
         self._worker.start()
 
     def _on_remove(self) -> None:
@@ -1821,6 +1864,85 @@ class ModsDialog(QDialog):
             QMessageBox.critical(self, "Error", str(exc))
             return
         self._refresh_installed()
+
+    def _on_toggle(self) -> None:
+        path = self._selected_installed_path()
+        if not path or not path.exists():
+            return
+        name = path.name
+        if name.lower().endswith(".jar.disabled"):
+            new_path = path.with_name(name[: -len(".disabled")])
+            action = "activado"
+        elif name.lower().endswith(".jar"):
+            new_path = path.with_name(name + ".disabled")
+            action = "desactivado"
+        else:
+            return
+        try:
+            path.rename(new_path)
+        except OSError as exc:
+            QMessageBox.critical(self, "Mods", str(exc))
+            return
+        self._refresh_installed()
+        self.results_hint.setText(f"Mod {action}: {new_path.name}")
+
+    def _on_update_all(self) -> None:
+        mods_dir = self.instance.mods_dir
+        if not mods_dir.exists():
+            return
+        jars = sorted(mods_dir.glob("*.jar"))
+        if not jars:
+            QMessageBox.information(self, "Mods", "No hay mods activos para actualizar.")
+            return
+        self.results_hint.setText("Buscando actualizaciones...")
+        QApplication.processEvents()
+        updated = 0
+        skipped = 0
+        failed = 0
+        for jar in jars:
+            try:
+                version = _update_version_for(self.instance, jar)
+            except Exception:  # noqa: BLE001
+                failed += 1
+                continue
+            if version is None:
+                skipped += 1
+                continue
+            try:
+                install_version(version, mods_dir)
+                if jar.exists():
+                    jar.unlink()
+                updated += 1
+            except Exception:  # noqa: BLE001
+                failed += 1
+        self._refresh_installed()
+        self.results_hint.setText(
+            f"Actualización terminada: {updated} actualizado(s), {skipped} sin cambios, {failed} con error."
+        )
+
+    def dragEnterEvent(self, event) -> None:  # noqa: N802
+        if event.mimeData().hasUrls():
+            event.acceptProposedAction()
+
+    def dropEvent(self, event) -> None:  # noqa: N802
+        urls = event.mimeData().urls()
+        copied = 0
+        for url in urls:
+            local = url.toLocalFile()
+            if not local:
+                continue
+            path = Path(local)
+            if path.is_file() and path.suffix.lower() == ".jar":
+                dest = self.instance.mods_dir / path.name
+                try:
+                    shutil.copy2(path, dest)
+                    copied += 1
+                except OSError:
+                    continue
+        if copied:
+            self._refresh_installed()
+            self.results_hint.setText(f"Se agregaron {copied} mod(s) por arrastrar y soltar.")
+        event.acceptProposedAction()
 
 
 # --------------------------------------------------------------------------- main window
