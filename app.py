@@ -56,7 +56,7 @@ from PySide6.QtWidgets import (
 )
 
 from mc import __version__
-from mc import diagnostics, transfer, updates
+from mc import diagnostics, transfer, updates, updater
 from mc.branding import APP_DESCRIPTION, APP_NAME
 from mc.instance import Instance
 from mc.manifest import load_manifest
@@ -1097,6 +1097,30 @@ class UpdateCheckWorker(QThread):
             self.found.emit(info)
 
 
+class UpdateInstallWorker(QThread):
+    message = Signal(str)
+    progress = Signal(int, int)
+    ready_to_apply = Signal(object)  # staged_dir path
+    failed = Signal(str)
+
+    def __init__(self, info: updates.UpdateInfo, parent=None) -> None:
+        super().__init__(parent)
+        self.info = info
+
+    def run(self) -> None:
+        try:
+            archive = updater.download_update(
+                self.info.url,
+                expected_sha256=self.info.sha256,
+                log=self.message.emit,
+                on_progress=lambda done, total: self.progress.emit(done, total),
+            )
+            staged = updater.stage_update(archive, log=self.message.emit)
+            self.ready_to_apply.emit(staged)
+        except Exception as exc:  # noqa: BLE001
+            self.failed.emit(str(exc))
+
+
 class MicrosoftLoginWorker(QThread):
     code_ready = Signal(object)
     message = Signal(str)
@@ -1825,6 +1849,7 @@ class MainWindow(QMainWindow):
         self._deps_worker: ModsWorker | None = None
         self.manifest_worker: ManifestWorker | None = None
         self.update_worker: UpdateCheckWorker | None = None
+        self.update_install_worker: UpdateInstallWorker | None = None
         self._pending_update: updates.UpdateInfo | None = None
         self._manual_update_check = False
         self.game_process: QProcess | None = None
@@ -1863,13 +1888,16 @@ class MainWindow(QMainWindow):
         update_layout.setSpacing(10)
         self.update_banner_text = QLabel("")
         self.update_banner_text.setWordWrap(True)
+        self.update_banner_install = QPushButton("Descargar e instalar")
+        self.update_banner_install.setObjectName("primary")
+        self.update_banner_install.clicked.connect(self.install_pending_update)
         self.update_banner_btn = QPushButton("Ver novedades")
-        self.update_banner_btn.setObjectName("primary")
         self.update_banner_btn.clicked.connect(self._show_pending_update)
         self.update_banner_skip = QPushButton("Omitir")
         self.update_banner_skip.setObjectName("ghost")
         self.update_banner_skip.clicked.connect(self._skip_pending_update)
         update_layout.addWidget(self.update_banner_text, 1)
+        update_layout.addWidget(self.update_banner_install)
         update_layout.addWidget(self.update_banner_btn)
         update_layout.addWidget(self.update_banner_skip)
         self.update_banner.setVisible(False)
@@ -2278,6 +2306,7 @@ class MainWindow(QMainWindow):
             or self.optifine_worker is not None
             or self._deps_worker is not None
             or self.transfer_worker is not None
+            or self.update_install_worker is not None
         )
 
     def _game_running(self) -> bool:
@@ -2662,14 +2691,19 @@ class MainWindow(QMainWindow):
         box.setInformativeText(
             (info.notes or "").strip() or "No hay notas de la versión."
         )
-        open_btn = box.addButton("Abrir descarga", QMessageBox.ButtonRole.AcceptRole)
+        install_btn = box.addButton(
+            "Descargar e instalar", QMessageBox.ButtonRole.AcceptRole
+        )
+        open_btn = box.addButton("Abrir descarga", QMessageBox.ButtonRole.ActionRole)
         skip_btn = box.addButton(
             "Omitir esta versión", QMessageBox.ButtonRole.DestructiveRole
         )
         box.addButton("Ahora no", QMessageBox.ButtonRole.RejectRole)
         box.exec()
         clicked = box.clickedButton()
-        if clicked is open_btn and info.url:
+        if clicked is install_btn:
+            self.install_pending_update()
+        elif clicked is open_btn and info.url:
             QDesktopServices.openUrl(QUrl(info.url))
             self.update_banner.setVisible(False)
         elif clicked is skip_btn:
@@ -2682,6 +2716,99 @@ class MainWindow(QMainWindow):
             self.settings.save()
             self.append_log(f"Actualización {info.version} omitida.")
         self.update_banner.setVisible(False)
+
+    def install_pending_update(self) -> None:
+        info = self._pending_update
+        if info is None:
+            return
+        if self.update_install_worker and self.update_install_worker.isRunning():
+            return
+        if not updater.is_frozen_app():
+            QMessageBox.information(
+                self,
+                "Actualización",
+                "La instalación automática solo funciona en la versión instalada (.exe).\n\n"
+                "En modo desarrollo, actualiza con git pull o descarga el ZIP desde la release.",
+            )
+            if info.url:
+                QDesktopServices.openUrl(QUrl(info.url))
+            return
+        if not info.sha256:
+            QMessageBox.warning(
+                self,
+                "Actualización",
+                "Esta actualización no incluye SHA-256. Por seguridad se abrirá la descarga manual.",
+            )
+            if info.url:
+                QDesktopServices.openUrl(QUrl(info.url))
+            return
+
+        confirm = QMessageBox.question(
+            self,
+            "Instalar actualización",
+            f"Se descargará e instalará TimeBlock Launcher {info.version}.\n\n"
+            "El launcher se cerrará para aplicar la actualización y luego se abrirá de nuevo.",
+        )
+        if confirm != QMessageBox.StandardButton.Yes:
+            return
+
+        self.update_banner.setVisible(False)
+        self.status.setText(f"Descargando actualización {info.version}...")
+        self.progress.setVisible(True)
+        self.progress.setRange(0, 0)
+        self.progress.setValue(0)
+        self.update_btn.setEnabled(False)
+        self.append_log(f"Descargando actualización {info.version}...")
+
+        worker = UpdateInstallWorker(info, self)
+        worker.message.connect(self.append_log)
+        worker.progress.connect(self._update_install_progress)
+        worker.ready_to_apply.connect(self._update_ready_to_apply)
+        worker.failed.connect(self._update_install_failed)
+        worker.finished.connect(worker.deleteLater)
+        self.update_install_worker = worker
+        worker.start()
+
+    def _update_install_progress(self, done: int, total: int) -> None:
+        if total > 0:
+            self.progress.setRange(0, total)
+            self.progress.setValue(done)
+            self.status.setText(f"Descargando actualización... {done * 100 // total}%")
+        else:
+            self.progress.setRange(0, 0)
+
+    def _update_ready_to_apply(self, staged_dir: object) -> None:
+        self.update_install_worker = None
+        try:
+            updater.launch_updater(Path(str(staged_dir)), log=self.append_log)
+        except Exception as exc:  # noqa: BLE001
+            self._update_install_failed(str(exc))
+            return
+
+        self.append_log("Actualización lista. Reiniciando...")
+        self.status.setText("Reiniciando para aplicar la actualización...")
+        self.progress.setVisible(False)
+        # Cierra la app para que el script pueda reemplazar archivos.
+        QApplication.quit()
+
+    def _update_install_failed(self, error: str) -> None:
+        self.update_install_worker = None
+        self.progress.setVisible(False)
+        self.progress.setRange(0, 1)
+        self.progress.setValue(0)
+        self.update_btn.setEnabled(True)
+        self.status.setText("No se pudo actualizar")
+        self.append_log(f"Error de actualización: {error}")
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setWindowTitle("Actualización")
+        box.setText("No se pudo instalar la actualización automáticamente.")
+        box.setInformativeText(error)
+        open_btn = box.addButton("Abrir descarga", QMessageBox.ButtonRole.AcceptRole)
+        box.addButton("Cerrar", QMessageBox.ButtonRole.RejectRole)
+        box.exec()
+        if box.clickedButton() is open_btn and self._pending_update and self._pending_update.url:
+            QDesktopServices.openUrl(QUrl(self._pending_update.url))
 
     # -------------------------------------------------------------- import modpack
     def import_modpack(self) -> None:
@@ -3455,6 +3582,11 @@ class MainWindow(QMainWindow):
             if not self.update_worker.wait(1500):
                 self.update_worker.terminate()
                 self.update_worker.wait(500)
+
+        if self.update_install_worker and self.update_install_worker.isRunning():
+            if not self.update_install_worker.wait(1500):
+                self.update_install_worker.terminate()
+                self.update_install_worker.wait(500)
 
         for worker in list(_LOADER_WORKERS):
             if worker.isRunning():
