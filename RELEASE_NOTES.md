@@ -1,18 +1,19 @@
-﻿# TimeBlock Launcher 1.0.3
+﻿# TimeBlock Launcher 1.0.4
 
-Actualización de **TimeBlock Launcher**.
+Corrección de actualización.
 
 ## Novedades
 
-- **Gestor de mods mejorado:** activar/desactivar mods sin borrarlos (`.jar.disabled`).
-- **Actualizar todo** para mods instalados (vía Modrinth).
-- **Arrastrar y soltar** archivos `.jar` para agregarlos a la instancia.
-- Lista con estado activo/desactivado y contador.
-- Autoactualización dentro del launcher con verificación SHA-256 (1.0.2).
+- **Fix autoactualización:** el launcher ahora lee `latest.json` de la release para obtener el SHA-256 y poder instalar la actualización de forma segura.
+- Gestor de mods mejorado (1.0.3): activar/desactivar, actualizar todo, arrastrar y soltar `.jar`.
+
+## Nota importante
+
+Si vienes de **1.0.2 o 1.0.3**, la actualización automática puede fallar por este bug. Descarga esta versión manualmente una vez; desde 1.0.4 en adelante el botón **Descargar e instalar** funcionará.
 
 ## Instalación
 
-1. Descarga y descomprime `TimeBlockLauncher-1.0.3-win64.zip`.
+1. Descarga y descomprime `TimeBlockLauncher-1.0.4-win64.zip`.
 2. Ejecuta `TimeBlockLauncher.exe`.
 
 ## Verificación
@@ -20,5 +21,5 @@ Actualización de **TimeBlock Launcher**.
 SHA-256 del ZIP:
 
 ```
-e29a4e0c8a6219373fdea733a520d7e8b847d6689be28b2db648f87426a15670
+f2600f7e008427d404b59bc6a537a118fdff4e8c0969eb5d3f440489afc774dd
 ```

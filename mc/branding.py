@@ -9,7 +9,7 @@ from __future__ import annotations
 
 APP_NAME = "TimeBlock Launcher"
 APP_SLUG = "timeblock"
-APP_VERSION = "1.0.3"
+APP_VERSION = "1.0.4"
 APP_TAGLINE = "Launcher de Minecraft Java"
 APP_DESCRIPTION = "Launcher de Minecraft Java · instancias, mods y cuentas"
 
