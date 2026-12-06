@@ -239,3 +239,51 @@ def render_skin_preview(source, *, size: int = 192):
 
     painter.end()
     return canvas
+
+
+def ensure_customskinloader(instance: Instance, *, log=None) -> bool:
+    """Instala CustomSkinLoader desde Modrinth si hace falta.
+
+    Devuelve True si ya est? o se instal?; False si no aplica.
+    """
+    if installed_csl(instance):
+        return True
+    if instance.loader not in {"fabric", "forge", "neoforge"}:
+        if log:
+            log("La skin local necesita Fabric/Forge/NeoForge + CustomSkinLoader.")
+        return False
+    try:
+        from .modrinth import install_version, search_mods
+    except Exception:
+        return False
+
+    if log:
+        log("Instalando CustomSkinLoader para mostrar la skin en el juego...")
+    try:
+        results = search_mods("CustomSkinLoader", instance.mc_version, instance.loader, limit=10) or []
+    except Exception as exc:
+        if log:
+            log(f"No se pudo buscar CustomSkinLoader: {exc}")
+        return False
+
+    chosen = None
+    for version in results:
+        if getattr(version, "slug", "") == "customskinloader":
+            chosen = version
+            break
+    if chosen is None and results:
+        chosen = results[0]
+    if chosen is None:
+        if log:
+            log("No se encontr? CustomSkinLoader compatible en Modrinth.")
+        return False
+
+    try:
+        install_version(chosen, instance.mods_dir)
+    except Exception as exc:
+        if log:
+            log(f"No se pudo instalar CustomSkinLoader: {exc}")
+        return False
+    if log:
+        log("CustomSkinLoader instalado.")
+    return True

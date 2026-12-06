@@ -1,26 +1,25 @@
-﻿# TimeBlock Launcher 1.0.5
+﻿# TimeBlock Launcher 1.0.6
 
-Actualización de **TimeBlock Launcher**.
+Corrección de errores reportados.
 
-## Novedades
+## Correcciones
 
-- **Vista previa de skin (2D):** se muestra en Editar instancia y en el panel principal.
-- Soporta skins 64x64 y 64x32.
+- **Forge/NeoForge sin Java instalado:** si no hay Java en PATH, el launcher descarga automáticamente un runtime de Mojang para instalar y ejecutar el juego.
+- **OptiFine se quedaba “descargando”:** se corrigió el worker (nunca iniciaba) y se optimizó la búsqueda de versiones en Modrinth.
+- **Skin personalizada no se veía en el juego:** al iniciar una instancia con skin, el launcher instala automáticamente **CustomSkinLoader** (Fabric/Forge/NeoForge) y aplica la skin local.
 
-## Correcciones incluidas
+## Notas
 
-- 1.0.4: fix de autoactualización (lectura de SHA-256 desde `latest.json`).
-- 1.0.3: gestor de mods mejorado.
+- La skin local en modo offline requiere instancia **Fabric, Forge o NeoForge** (no vanilla puro).
+- Si vienes de 1.0.2/1.0.3, actualiza manualmente una vez por el bug de SHA-256.
 
 ## Instalación
 
-1. Descarga y descomprime `TimeBlockLauncher-1.0.5-win64.zip`.
+1. Descarga y descomprime `TimeBlockLauncher-1.0.6-win64.zip`.
 2. Ejecuta `TimeBlockLauncher.exe`.
-
-## Verificación
 
 SHA-256 del ZIP:
 
 ```
-cef8949e71f87d755ae2b06bef912f22fc620df57060d61b1dc7da87372357d8
+fb6b8973d49097b837fe3a9a8b3bbd66b4e2f8de91c86fffe94492fcb5c9f866
 ```

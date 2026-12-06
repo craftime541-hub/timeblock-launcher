@@ -459,10 +459,51 @@ def install_fabric(
     return resolved
 
 
-def _resolve_installer_java(java: str | None) -> str:
+def _resolve_installer_java(
+    java: str | None,
+    *,
+    mc_version: str | None = None,
+    app: AppPaths | None = None,
+    log: Log | None = None,
+    on_progress=None,
+) -> str:
+    required = None
+    if mc_version:
+        try:
+            parts = [int(p) for p in str(mc_version).split('.')[:3]]
+            if len(parts) >= 2:
+                minor = parts[1]
+                patch = parts[2] if len(parts) > 2 else 0
+                if minor >= 21 or (minor == 20 and patch >= 5):
+                    required = 21
+                elif minor >= 18:
+                    required = 17
+                elif minor == 17:
+                    required = 16
+                else:
+                    required = 8
+        except Exception:
+            required = 17
     try:
-        return resolve_java(java)
+        return resolve_java(
+            java,
+            required=required,
+            component=None,
+            app=app,
+            log=log,
+            on_progress=on_progress,
+        )
     except SystemExit as exc:
+        # ?ltimo intento: descargar runtime de Mojang si tenemos app.
+        if app is not None:
+            try:
+                from .java_runtime import component_for_major, ensure_java_runtime
+                component = component_for_major(required or 17)
+                log = log or (lambda _: None)
+                log(f"Descargando Java (runtime {component}) para el instalador...")
+                return str(ensure_java_runtime(app, component, log=log, on_progress=on_progress))
+            except Exception:
+                pass
         raise RuntimeError(str(exc)) from exc
 
 
@@ -557,7 +598,18 @@ def _install_through_installer(
         log(f"Descargando el instalador de {installer_stem}...")
         installer = app.installers / f"{installer_stem}-installer.jar"
         download(installer_url, installer)
-        _run_installer(_resolve_installer_java(java), installer, app.shared, log)
+        _run_installer(
+            _resolve_installer_java(
+                java,
+                mc_version=mc_version,
+                app=app,
+                log=log,
+                on_progress=on_progress,
+            ),
+            installer,
+            app.shared,
+            log,
+        )
     else:
         log(f"{installer_stem} ya está instalado; verificando archivos...")
 

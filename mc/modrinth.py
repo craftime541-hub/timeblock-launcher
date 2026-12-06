@@ -186,21 +186,43 @@ def get_mod(slug: str) -> ModProject | None:
     )
 
 
-def get_project_versions(project_id: str) -> list[ModVersion]:
-    """Todas las versiones publicadas de un proyecto de Modrinth."""
-    project = _get(f"/project/{project_id}")
+def get_project_versions(
+    project_id: str,
+    *,
+    loaders: list[str] | None = None,
+    game_versions: list[str] | None = None,
+) -> list[ModVersion]:
+    """Versiones publicadas de un proyecto de Modrinth (con filtros opcionales)."""
+    params = {}
+    if loaders:
+        params["loaders"] = json.dumps(loaders)
+    if game_versions:
+        params["game_versions"] = json.dumps(game_versions)
+
+    if params:
+        data = _get(f"/project/{project_id}/version", params)
+        versions_raw = data if isinstance(data, list) else []
+        slug = project_id
+    else:
+        project = _get(f"/project/{project_id}")
+        versions_raw = []
+        for version_id in list(project.get("versions") or []):
+            try:
+                versions_raw.append(_get(f"/version/{version_id}"))
+            except ModrinthError:
+                continue
+        slug = project.get("slug") or project_id
+
     versions: list[ModVersion] = []
-    for version_id in list(project.get("versions") or []):
-        try:
-            version = _get(f"/version/{version_id}")
-        except ModrinthError:
+    for version in versions_raw:
+        if not isinstance(version, dict):
             continue
         files = version.get("files") or []
         versions.append(
             ModVersion(
-                version_id=version.get("id") or version_id,
+                version_id=version.get("id") or "",
                 project_id=project_id,
-                slug=version.get("slug") or project.get("slug") or project_id,
+                slug=version.get("slug") or slug,
                 version_number=version.get("version_number") or "",
                 game_versions=list(version.get("game_versions") or []),
                 loaders=list(version.get("loaders") or []),
@@ -225,7 +247,11 @@ def install_optifine(
         return None
     versions = [
         version
-        for version in get_project_versions(project.id)
+        for version in get_project_versions(
+            project.id,
+            loaders=[loader],
+            game_versions=[game_version],
+        )
         if version.compatible_with(game_version, loader)
     ]
     if not versions:

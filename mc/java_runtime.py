@@ -26,6 +26,15 @@ def _noop(_: str) -> None:
     pass
 
 
+def component_for_major(major: int | None) -> str:
+    """Elige un componente de runtime de Mojang seg?n la versi?n de Java."""
+    if major and major >= 21:
+        return "java-runtime-delta"
+    if major and major >= 17:
+        return "java-runtime-gamma"
+    return "jre-legacy"
+
+
 def runtime_platform() -> str:
     system = platform.system().lower()
     machine = platform.machine().lower()
@@ -173,3 +182,37 @@ def ensure_java_runtime(
     java_bin = _java_bin(runtime_dir)
     log(f"Runtime Java listo: {java_bin}")
     return java_bin
+
+
+def ensure_usable_java(
+    app: AppPaths,
+    *,
+    java: str | None = None,
+    required: int | None = None,
+    component: str | None = None,
+    log: Log | None = None,
+    on_progress=None,
+) -> str:
+    """Devuelve un Java usable; si falta, descarga el runtime de Mojang."""
+    from .launch import java_major, resolve_java
+
+    log = log or _noop
+    try:
+        resolved = resolve_java(java)
+        if required is None:
+            return resolved
+        major = java_major(resolved)
+        if major is not None and major >= required:
+            return resolved
+        log(
+            f"Java detectado ({major or 'desconocido'}) no cumple Java {required}+; "
+            "se descargar? un runtime compatible."
+        )
+    except Exception as exc:
+        if java:
+            # El usuario pidi? un Java espec?fico: no lo reemplazamos en silencio.
+            raise
+        log(f"No se encontr? Java local ({exc}). Descargando runtime de Mojang...")
+
+    chosen = component or component_for_major(required)
+    return str(ensure_java_runtime(app, chosen, log=log, on_progress=on_progress))

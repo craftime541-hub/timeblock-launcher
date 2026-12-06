@@ -414,6 +414,7 @@ class LaunchWorker(QThread):
                         Path(self.instance.skin),
                         username=self.instance.username,
                     )
+                    skin_service.ensure_customskinloader(self.instance, log=self.message.emit)
                 except Exception as exc:  # noqa: BLE001
                     self.message.emit(f"No se pudo aplicar la skin local: {exc}")
 
@@ -1479,6 +1480,7 @@ class ModsWorker(QThread):
 class OptiFineWorker(QThread):
     install_done = Signal(str)
     install_failed = Signal(str)
+    message = Signal(str)
 
     def __init__(self, instance: Instance, parent=None) -> None:
         super().__init__(parent)
@@ -1492,6 +1494,7 @@ class OptiFineWorker(QThread):
         loader = self.instance.loader
         game_version = self.instance.mc_version
         try:
+            self.message.emit(f"Buscando OptiFine compatible ({loader} {game_version})...")
             result = install_optifine(loader, game_version, self.instance.mods_dir)
         except Exception as exc:  # noqa: BLE001
             self.install_failed.emit(str(exc))
@@ -3551,6 +3554,8 @@ class MainWindow(QMainWindow):
         self.progress.setVisible(True)
         self.progress.setRange(0, 0)
         worker = OptiFineWorker(instance, self)
+        worker.pending = True
+        worker.message.connect(self.append_log)
         worker.install_done.connect(self._optifine_done)
         worker.install_failed.connect(self._optifine_failed)
         worker.finished.connect(worker.deleteLater)
@@ -3607,10 +3612,12 @@ class MainWindow(QMainWindow):
                     instance, Path(instance.skin), username=instance.username
                 )
                 skin_message = f" Skin local aplicada: {destination.name}."
-                if not skin_service.installed_csl(instance):
-                    skin_message += (
-                        " Instala CustomSkinLoader desde Mods para verla en el juego."
-                    )
+                if skin_service.installed_csl(instance):
+                    skin_message += " CustomSkinLoader ya está instalado."
+                elif instance.loader in {"fabric", "forge", "neoforge"}:
+                    skin_message += " Se instalará CustomSkinLoader al iniciar la instancia."
+                else:
+                    skin_message += " Para verla en el juego usa Fabric/Forge/NeoForge con CustomSkinLoader."
             else:
                 skin_service.remove_local_skin(instance, username=instance.username)
         except Exception as exc:  # noqa: BLE001
