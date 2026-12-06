@@ -1,29 +1,31 @@
-﻿# TimeBlock Launcher 1.0.8
+﻿# TimeBlock Launcher 1.0.9
 
-OptiFine ahora sí se instala y las instancias nuevas traen CustomSkinLoader listo.
+Nuevo asistente de multijugador LAN dentro del launcher.
 
 ## Novedades
 
-- **OptiFine instalable desde el launcher:** en Modrinth, OptiFine para Fabric/NeoForge se publica como paquete (`.mrpack`), no como jar suelto; el launcher ahora entiende ese formato: descarga todos los mods del paquete, aplica sus configuraciones y deja la instancia lista (probado en Fabric 1.20.1, Fabric 1.21.1 y NeoForge 1.21.1).
-- **CustomSkinLoader automático al crear una instancia:** al terminar de instalar una instancia Fabric/Forge/NeoForge, el launcher descarga solo la versión de CustomSkinLoader compatible con esa versión de Minecraft y loader (en Forge/NeoForge prioriza los builds que no rompen el arranque). La skin local funcionará sin configurar nada más.
-
-## Correcciones
-
-- **OptiFine en Forge:** Modrinth no publica OptiFine para Forge; el mensaje ahora lo explica y ofrece abrir optifine.net para descargarlo y arrastrar el `.jar` a la instancia.
-- Mensajes más claros cuando no existe una versión compatible.
+- **Botón «LAN»** en la instancia: abre un asistente que resuelve lo que más rompe el multijugador entre dos PCs:
+  - **IP y puerto exactos:** muestra tu IP local y detecta el puerto que usa el mundo abierto al LAN (se actualiza con un botón y se copia con un clic), para que el otro equipo use la dirección correcta.
+  - **Firewall con un clic:** comprueba el permiso de entrada del `java.exe` real del juego y, si falta o hay una regla que lo bloquea, lo arregla pidiendo permiso de administrador (UAC) una sola vez.
+  - **Red de Windows:** detecta si la red está marcada como «Pública» (Windows bloquea la red local) y la cambia a privada con un clic.
+  - **Probar conexión:** escribes `IP:puerto` del otro equipo y te dice si conecta y, si no, por qué (firewall/tiempo agotado, puerto equivocado o mundo cerrado).
+- **Aviso automático al lanzar el juego:** si el firewall o la red pueden impedir el multijugador, aparece en el registro con el atajo al botón «LAN».
+- Detección instantánea del firewall leyendo las reglas del registro de Windows (sin esperas).
 
 ## Notas
 
-- La skin local sigue necesitando **Fabric, Forge o NeoForge** + CustomSkinLoader; ahora el mod se instala solo al crear la instancia y se repara solo al iniciar.
+- Si el router usa **red de invitados** o **aislamiento de clientes (AP isolation)**, ningún launcher puede conectar los equipos: hay que desactivarlo en el router o usar la red principal.
+- Con una VPN activa en cualquiera de los dos equipos, la red local suele quedar inaccesible; apágala para jugar en LAN.
+- Ambos equipos deben tener esta versión (o superior) para usar el botón «LAN».
 - Si vienes de 1.0.2/1.0.3, actualiza manualmente una vez por el bug de SHA-256.
 
 ## Instalación
 
-1. Descarga y descomprime `TimeBlockLauncher-1.0.8-win64.zip`.
+1. Descarga y descomprime `TimeBlockLauncher-1.0.9-win64.zip`.
 2. Ejecuta `TimeBlockLauncher.exe`.
 
 SHA-256 del ZIP:
 
 ```
-f1331dc4d30a58006b106e7c332c841ae27bdf0216504ae8e980170a1d4d7055
+602be5cef07dce8528dfef76651d49b37505bab757b6c21a4f89e56a4d19a2ff
 ```

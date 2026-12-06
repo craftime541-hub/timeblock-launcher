@@ -1561,6 +1561,350 @@ class CslInstallWorker(QThread):
             self.message.emit(f"CustomSkinLoader: {exc}")
 
 
+class LanStatusWorker(QThread):
+    """Comprueba IP local, firewall, red de Windows y puertos del juego."""
+
+    done = Signal(dict)
+
+    def __init__(
+        self, java_exe: str | None, game_pid: int | None, parent=None
+    ) -> None:
+        super().__init__(parent)
+        self.java_exe = java_exe
+        self.game_pid = game_pid
+
+    def run(self) -> None:
+        from mc import lan
+
+        data = lan.snapshot(self.java_exe)
+        data["ports"] = lan.listening_ports(self.game_pid) if self.game_pid else []
+        self.done.emit(data)
+
+
+class LanFixWorker(QThread):
+    """Aplica un arreglo que requiere permiso de administrador."""
+
+    done = Signal(str, bool)
+
+    def __init__(self, kind: str, java_exe: str | None = None, parent=None) -> None:
+        super().__init__(parent)
+        self.kind = kind
+        self.java_exe = java_exe
+
+    def run(self) -> None:
+        from mc import lan
+
+        if self.kind == "firewall" and self.java_exe:
+            ok = lan.allow_firewall(self.java_exe)
+        elif self.kind == "network":
+            ok = lan.make_network_private()
+        else:
+            ok = False
+        self.done.emit(self.kind, ok)
+
+
+class LanTestWorker(QThread):
+    """Prueba la conexión TCP al mundo de otro equipo."""
+
+    done = Signal(bool, str)
+
+    def __init__(self, host: str, port: int, parent=None) -> None:
+        super().__init__(parent)
+        self.host = host
+        self.port = port
+
+    def run(self) -> None:
+        from mc import lan
+
+        ok, message = lan.test_connection(self.host, self.port)
+        self.done.emit(ok, message)
+
+
+class LanDialog(QDialog):
+    """Multijugador LAN: firewall, red, IP/puerto y prueba de conexión."""
+
+    def __init__(
+        self,
+        instance: Instance,
+        java_exe: str | None,
+        game_pid: int | None,
+        parent=None,
+    ) -> None:
+        super().__init__(parent)
+        self.instance = instance
+        self.java_exe = java_exe
+        self.game_pid = game_pid
+        self.setWindowTitle("Multijugador en LAN")
+        self.setWindowIcon(QApplication.windowIcon())
+        self.setMinimumWidth(580)
+
+        self._status_worker: LanStatusWorker | None = None
+        self._fix_worker: LanFixWorker | None = None
+        self._test_worker: LanTestWorker | None = None
+        self._ip: str | None = None
+        self._ports: list[int] = []
+
+        title = QLabel("Multijugador en LAN")
+        title.setObjectName("dialogTitle")
+        hint = QLabel(
+            "Para jugar con otro equipo en la misma red: en el juego abre el "
+            "mundo y pulsa «Abrir al LAN». Aquí verás la dirección exacta que "
+            "debe usar el otro equipo. También puedes permitir el juego en el "
+            "firewall y comprobar la red de Windows."
+        )
+        hint.setWordWrap(True)
+        hint.setObjectName("hint")
+
+        form = QFormLayout()
+        form.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
+
+        self.ip_label = QLabel("Comprobando…")
+        self.ip_label.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextSelectableByMouse
+        )
+        copy_ip = QPushButton("Copiar")
+        copy_ip.setObjectName("ghost")
+        copy_ip.clicked.connect(self._copy_ip)
+        ip_row = QHBoxLayout()
+        ip_row.addWidget(self.ip_label, 1)
+        ip_row.addWidget(copy_ip)
+        form.addRow("Tu IP:", ip_row)
+
+        self.port_label = QLabel("Comprobando…")
+        self.port_label.setWordWrap(True)
+        self.port_label.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextSelectableByMouse
+        )
+        refresh_btn = QPushButton("Actualizar")
+        refresh_btn.setObjectName("ghost")
+        refresh_btn.clicked.connect(self._refresh_status)
+        self.copy_addr_btn = QPushButton("Copiar dirección")
+        self.copy_addr_btn.setObjectName("ghost")
+        self.copy_addr_btn.setEnabled(False)
+        self.copy_addr_btn.clicked.connect(self._copy_address)
+        port_row = QHBoxLayout()
+        port_row.addWidget(self.port_label, 1)
+        port_row.addWidget(refresh_btn)
+        port_row.addWidget(self.copy_addr_btn)
+        form.addRow("Dirección para el otro equipo:", port_row)
+
+        self.firewall_label = QLabel("Comprobando…")
+        self.firewall_label.setWordWrap(True)
+        self.firewall_btn = QPushButton("Permitir")
+        self.firewall_btn.setObjectName("ghost")
+        self.firewall_btn.setEnabled(False)
+        self.firewall_btn.clicked.connect(lambda: self._fix("firewall"))
+        fw_row = QHBoxLayout()
+        fw_row.addWidget(self.firewall_label, 1)
+        fw_row.addWidget(self.firewall_btn)
+        form.addRow("Firewall de Windows:", fw_row)
+
+        self.network_label = QLabel("Comprobando…")
+        self.network_label.setWordWrap(True)
+        self.network_btn = QPushButton("Hacer privada")
+        self.network_btn.setObjectName("ghost")
+        self.network_btn.setEnabled(False)
+        self.network_btn.clicked.connect(lambda: self._fix("network"))
+        net_row = QHBoxLayout()
+        net_row.addWidget(self.network_label, 1)
+        net_row.addWidget(self.network_btn)
+        form.addRow("Red de Windows:", net_row)
+
+        test_title = QLabel("Probar conexión con el otro equipo")
+        test_title.setObjectName("hint")
+        self.test_input = QLineEdit()
+        self.test_input.setPlaceholderText(
+            "IP:puerto del otro equipo, por ejemplo 192.168.1.70:51043"
+        )
+        self.test_input.returnPressed.connect(self._run_test)
+        self.test_btn = QPushButton("Probar")
+        self.test_btn.clicked.connect(self._run_test)
+        test_row = QHBoxLayout()
+        test_row.addWidget(self.test_input, 1)
+        test_row.addWidget(self.test_btn)
+        self.test_result = QLabel("")
+        self.test_result.setWordWrap(True)
+        self.test_result.setObjectName("hint")
+
+        tips = QLabel(
+            "• Los dos equipos deben estar en la misma red (mismo router/WiFi).\n"
+            "• El puerto cambia cada vez que se abre el mundo al LAN.\n"
+            "• Con VPN activa la red local suele quedar bloqueada: apágala.\n"
+            "• La red de invitados o el «aislamiento de clientes» del router "
+            "impide que los equipos se vean aunque el firewall esté bien."
+        )
+        tips.setWordWrap(True)
+        tips.setObjectName("hint")
+
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+        buttons.rejected.connect(self.reject)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(24, 22, 24, 18)
+        layout.setSpacing(10)
+        layout.addWidget(title)
+        layout.addWidget(hint)
+        layout.addLayout(form)
+        layout.addSpacing(6)
+        layout.addWidget(test_title)
+        layout.addLayout(test_row)
+        layout.addWidget(self.test_result)
+        layout.addSpacing(6)
+        layout.addWidget(tips)
+        layout.addWidget(buttons)
+
+        self._refresh_status()
+
+    def _refresh_status(self) -> None:
+        if self._status_worker is not None:
+            return
+        self.ip_label.setText("Comprobando…")
+        self.firewall_label.setText("Comprobando…")
+        self.network_label.setText("Comprobando…")
+        worker = LanStatusWorker(self.java_exe, self.game_pid, self)
+        worker.done.connect(self._status_ready)
+        worker.finished.connect(worker.deleteLater)
+        self._status_worker = worker
+        worker.start()
+
+    def _status_ready(self, data: dict) -> None:
+        self._status_worker = None
+        self._ip = data.get("ip")
+        self._ports = list(data.get("ports") or [])
+        self.ip_label.setText(self._ip or "No se detectó una red local")
+
+        if self._ports:
+            address = f"{self._ip or 'IP'}:{self._ports[0]}"
+            extra = ""
+            if len(self._ports) > 1:
+                ports = ", ".join(str(port) for port in self._ports)
+                extra = f" (también escucha en: {ports})"
+            self.port_label.setText(f"Comparte: <b>{address}</b>{extra}")
+            self.copy_addr_btn.setEnabled(bool(self._ip))
+        else:
+            self.port_label.setText(
+                "Abre el mundo y pulsa «Abrir al LAN» en el juego; después "
+                "pulsa «Actualizar» para ver el puerto exacto."
+            )
+            self.copy_addr_btn.setEnabled(False)
+
+        firewall = data.get("firewall")
+        if firewall == "ok":
+            self.firewall_label.setText("Permitido: pueden entrar a tus mundos.")
+            self.firewall_btn.setEnabled(False)
+        elif firewall == "missing":
+            self.firewall_label.setText(
+                "Falta permiso: nadie podrá entrar a tu mundo abierto al LAN."
+            )
+            self.firewall_btn.setEnabled(True)
+        elif firewall == "blocked":
+            self.firewall_label.setText(
+                "Bloqueado por una regla del firewall: no acepta conexiones."
+            )
+            self.firewall_btn.setEnabled(True)
+        else:
+            self.firewall_label.setText(
+                "Inicia el juego una vez y vuelve a abrir esta ventana para "
+                "comprobarlo."
+            )
+            self.firewall_btn.setEnabled(False)
+
+        public = data.get("public")
+        if public is True:
+            self.network_label.setText(
+                "Marcada como Pública: Windows bloquea la red local."
+            )
+            self.network_btn.setEnabled(True)
+        elif public is False:
+            self.network_label.setText("Privada (correcto).")
+            self.network_btn.setEnabled(False)
+        else:
+            self.network_label.setText("No se pudo comprobar.")
+            self.network_btn.setEnabled(False)
+
+    def _fix(self, kind: str) -> None:
+        if self._fix_worker is not None:
+            return
+        if kind == "firewall":
+            if not self.java_exe:
+                return
+            self.firewall_btn.setEnabled(False)
+            self.firewall_label.setText("Pidiendo permiso de administrador…")
+        else:
+            self.network_btn.setEnabled(False)
+            self.network_label.setText("Pidiendo permiso de administrador…")
+        worker = LanFixWorker(kind, self.java_exe, self)
+        worker.done.connect(self._fix_done)
+        worker.finished.connect(worker.deleteLater)
+        self._fix_worker = worker
+        worker.start()
+
+    def _fix_done(self, kind: str, ok: bool) -> None:
+        self._fix_worker = None
+        if not ok:
+            QMessageBox.warning(
+                self,
+                "Multijugador",
+                "No se pudo aplicar el cambio. ¿Cancelaste el permiso de "
+                "administrador de Windows?",
+            )
+        self._refresh_status()
+
+    def _run_test(self) -> None:
+        if self._test_worker is not None:
+            return
+        raw = self.test_input.text().strip().replace(" ", "")
+        if not raw:
+            self.test_result.setText(
+                "Escribe la dirección del otro equipo (IP:puerto)."
+            )
+            return
+        host, _, port_text = raw.rpartition(":")
+        if not host or not port_text.isdigit():
+            self.test_result.setText(
+                "Formato: IP:puerto (por ejemplo 192.168.1.70:51043)."
+            )
+            return
+        self.test_btn.setEnabled(False)
+        self.test_result.setText("Probando conexión…")
+        worker = LanTestWorker(host, int(port_text), self)
+        worker.done.connect(self._test_done)
+        worker.finished.connect(worker.deleteLater)
+        self._test_worker = worker
+        worker.start()
+
+    def _test_done(self, ok: bool, message: str) -> None:
+        self._test_worker = None
+        self.test_btn.setEnabled(True)
+        self.test_result.setText(("✅ " if ok else "❌ ") + message)
+
+    def _copy_ip(self) -> None:
+        if self._ip:
+            QApplication.clipboard().setText(self._ip)
+
+    def _copy_address(self) -> None:
+        if self._ip and self._ports:
+            QApplication.clipboard().setText(f"{self._ip}:{self._ports[0]}")
+
+    def _busy(self) -> bool:
+        return (
+            self._status_worker is not None
+            or self._fix_worker is not None
+            or self._test_worker is not None
+        )
+
+    def reject(self) -> None:
+        if self._busy():
+            return
+        super().reject()
+
+    def closeEvent(self, event) -> None:
+        if self._busy():
+            event.ignore()
+            return
+        super().closeEvent(event)
+
+
 class ModsDialog(QDialog):
     def __init__(self, app: AppPaths, instance: Instance, parent=None) -> None:
         super().__init__(parent)
@@ -2066,6 +2410,9 @@ class MainWindow(QMainWindow):
         self._user_stopped = False
         self.optifine_worker: OptiFineWorker | None = None
         self.csl_worker: CslInstallWorker | None = None
+        self._last_java_exe: str | None = None
+        self._lan_hint_worker: LanStatusWorker | None = None
+        self._lan_hint_shown = False
         self._deps_worker: ModsWorker | None = None
         self.manifest_worker: ManifestWorker | None = None
         self.update_worker: UpdateCheckWorker | None = None
@@ -2373,6 +2720,13 @@ class MainWindow(QMainWindow):
         self.optifine_btn.setToolTip("Instalar OptiFine para esta instancia")
         self.optifine_btn.clicked.connect(self.install_optifine)
 
+        self.lan_btn = QPushButton("LAN")
+        self.lan_btn.setObjectName("ghost")
+        self.lan_btn.setToolTip(
+            "Multijugador LAN: firewall, red de Windows, IP y puerto"
+        )
+        self.lan_btn.clicked.connect(self.open_lan_dialog)
+
         self.more_btn = QToolButton()
         self.more_btn.setObjectName("overflow")
         self.more_btn.setText("⋯")
@@ -2390,6 +2744,7 @@ class MainWindow(QMainWindow):
         actions.addWidget(self.edit_btn)
         actions.addWidget(self.mods_btn)
         actions.addWidget(self.optifine_btn)
+        actions.addWidget(self.lan_btn)
         actions.addWidget(self.more_btn)
 
         hero_layout.addLayout(top)
@@ -2566,6 +2921,7 @@ class MainWindow(QMainWindow):
         self.folder_btn.setEnabled(has_instance and not busy)
         self.mods_btn.setEnabled(has_instance and not busy and not running)
         self.optifine_btn.setEnabled(has_instance and not busy)
+        self.lan_btn.setEnabled(has_instance and not busy)
         self.stop_btn.setEnabled(running)
         self.stop_btn.setVisible(running)
         self.settings_btn.setEnabled(not busy)
@@ -3311,6 +3667,49 @@ class MainWindow(QMainWindow):
             self.csl_worker = None
         worker.deleteLater()
 
+    # ------------------------------------------------------- multijugador
+    def open_lan_dialog(self) -> None:
+        instance = self._current_instance()
+        if not instance:
+            return
+        java_exe = self._last_java_exe or instance.java or None
+        game_pid = None
+        if self._game_running() and self.game_process is not None:
+            game_pid = int(self.game_process.processId()) or None
+        dialog = LanDialog(instance, java_exe, game_pid, self)
+        dialog.exec()
+
+    def _check_lan_hint(self, java_exe: str) -> None:
+        """Avisa una vez si el firewall o la red pueden romper el LAN."""
+        if self._lan_hint_shown or self._lan_hint_worker is not None:
+            return
+        worker = LanStatusWorker(java_exe, None, self)
+        worker.done.connect(self._lan_hint_ready)
+        worker.finished.connect(worker.deleteLater)
+        self._lan_hint_worker = worker
+        worker.start()
+
+    def _lan_hint_ready(self, data: dict) -> None:
+        self._lan_hint_worker = None
+        problems: list[str] = []
+        firewall = data.get("firewall")
+        if firewall == "blocked":
+            problems.append(
+                "el firewall tiene una regla que bloquea el juego"
+            )
+        elif firewall == "missing":
+            problems.append("el firewall no tiene permiso para el juego")
+        if data.get("public"):
+            problems.append("la red está marcada como Pública")
+        if not problems:
+            return
+        self._lan_hint_shown = True
+        self.append_log(
+            "Aviso de multijugador LAN: "
+            + "; ".join(problems)
+            + ". Usa el botón «LAN» para arreglarlo con un clic."
+        )
+
     def _install_failed(self, error: str) -> None:
         self.install_worker = None
         self.progress.setVisible(False)
@@ -3455,6 +3854,7 @@ class MainWindow(QMainWindow):
         process.started.connect(self._game_started)
 
         self.game_process = process
+        self._last_java_exe = str(plan.program)
         # Guarda la salida (stdout+stderr) del juego para poder diagnosticar
         # crashes: gran parte de los errores de arranque solo van a stderr.
         self._game_log_path = Path(instance.base_dir) / "last-game.log"
@@ -3468,6 +3868,7 @@ class MainWindow(QMainWindow):
         if self.current_instance_id == instance.id:
             self._update_stats(instance)
         process.start()
+        self._check_lan_hint(str(plan.program))
         self._refresh_buttons()
 
     def _game_started(self) -> None:
@@ -3884,6 +4285,9 @@ class MainWindow(QMainWindow):
             if not self.update_install_worker.wait(1500):
                 self.update_install_worker.terminate()
                 self.update_install_worker.wait(500)
+
+        if self._lan_hint_worker and self._lan_hint_worker.isRunning():
+            self._lan_hint_worker.wait(1500)
 
         for worker in list(_LOADER_WORKERS):
             if worker.isRunning():
