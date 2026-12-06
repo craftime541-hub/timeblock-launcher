@@ -125,15 +125,29 @@ def has_local_skin(instance: Instance, username: str | None = None) -> bool:
     return (_csl_dir(instance) / "LocalSkin" / "skins" / f"{name}.png").is_file()
 
 
-def installed_csl(instance: Instance) -> bool:
+def csl_jars(instance: Instance) -> list[Path]:
+    """Todos los jars de CustomSkinLoader instalados (activos o desactivados)."""
     mods = instance.mods_dir
     if not mods.is_dir():
-        return False
-    for item in mods.iterdir():
+        return []
+    found: list[Path] = []
+    for item in sorted(mods.iterdir()):
         lowered = item.name.lower()
-        if "customskinloader" in lowered and lowered.endswith((".jar", ".jar.disabled")):
-            return True
-    return False
+        if "customskinloader" in lowered and lowered.endswith(
+            (".jar", ".jar.disabled")
+        ):
+            found.append(item)
+    return found
+
+
+def csl_jar(instance: Instance) -> Path | None:
+    """El jar de CustomSkinLoader instalado (el primero encontrado)."""
+    jars = csl_jars(instance)
+    return jars[0] if jars else None
+
+
+def installed_csl(instance: Instance) -> bool:
+    return csl_jar(instance) is not None
 
 def _copy_rect(src, x, y, w, h):
     return src.copy(x, y, w, h)
@@ -241,49 +255,146 @@ def render_skin_preview(source, *, size: int = 192):
     return canvas
 
 
-def ensure_customskinloader(instance: Instance, *, log=None) -> bool:
-    """Instala CustomSkinLoader desde Modrinth si hace falta.
+def _remove_csl_files(instance: Instance) -> None:
+    """Borra todos los jars de CustomSkinLoader y el jar liberado en Core."""
+    mods = instance.mods_dir
+    if mods.is_dir():
+        for item in list(mods.iterdir()):
+            lowered = item.name.lower()
+            if "customskinloader" in lowered and lowered.endswith(
+                (".jar", ".jar.disabled")
+            ):
+                try:
+                    item.unlink()
+                except OSError:
+                    pass
+    shutil.rmtree(instance.game_dir / "CustomSkinLoader" / "Core", ignore_errors=True)
 
-    Devuelve True si ya est? o se instal?; False si no aplica.
+
+def _candidate_versions(instance: Instance) -> list:
+    """Versiones de CustomSkinLoader para la instancia (más nueva primero)."""
+    from .modrinth import get_project_versions, search_mods
+
+    try:
+        versions = get_project_versions(
+            "customskinloader",
+            loaders=[instance.loader],
+            game_versions=[instance.mc_version],
+        )
+    except Exception:  # noqa: BLE001
+        versions = []
+    if versions:
+        return versions
+
+    # Respaldo: localizar el proyecto oficial en Modrinth.
+    results = (
+        search_mods("CustomSkinLoader", instance.mc_version, instance.loader, limit=10)
+        or []
+    )
+    for version in results:
+        if getattr(version, "slug", "") == "customskinloader":
+            return [version]
+    return results
+
+
+def ensure_customskinloader(instance: Instance, *, log=None) -> bool:
+    """Instala (o repara) CustomSkinLoader para la skin local.
+
+    En Forge/NeoForge descarta las versiones que traen clases de Minecraft
+    dentro del jar: provocan ``ResolutionException`` y el juego no arranca.
+    Devuelve True si la instancia queda lista; False si no aplica.
     """
-    if installed_csl(instance):
-        return True
     if instance.loader not in {"fabric", "forge", "neoforge"}:
-        if log:
+        if instance.skin and log:
             log("La skin local necesita Fabric/Forge/NeoForge + CustomSkinLoader.")
         return False
-    try:
-        from .modrinth import install_version, search_mods
-    except Exception:
-        return False
+
+    from .modrinth import download_file, jar_conflicts_with_minecraft
+
+    jpms = instance.loader in {"forge", "neoforge"}
+    jars = csl_jars(instance)
+    core = (
+        instance.game_dir / "CustomSkinLoader" / "Core" / "CustomSkinLoader-Common.jar"
+    )
+    broken = [jar for jar in jars if jpms and jar_conflicts_with_minecraft(jar)]
+    # El jar liberado en Core es lo que realmente carga el juego: si ya salió
+    # con clases de Minecraft, la versión instalada es la culpable.
+    core_bad = bool(jpms and core.is_file() and jar_conflicts_with_minecraft(core))
+    if jars and not broken and not core_bad:
+        return True
+
+    skip_names: set[str] = set()
+    if broken or core_bad:
+        if log:
+            if broken:
+                culprit = ", ".join(jar.name for jar in broken)
+            else:
+                culprit = f"CustomSkinLoader (Core/{core.name})"
+            log(
+                f"{culprit} impide(n) arrancar Forge/NeoForge (acaba con clases "
+                "de Minecraft); se reemplaza por una versión compatible..."
+            )
+        skip_names = {jar.name for jar in jars}
+        _remove_csl_files(instance)
+    if not instance.skin:
+        return True
 
     if log:
         log("Instalando CustomSkinLoader para mostrar la skin en el juego...")
     try:
-        results = search_mods("CustomSkinLoader", instance.mc_version, instance.loader, limit=10) or []
-    except Exception as exc:
+        candidates = _candidate_versions(instance)
+    except Exception as exc:  # noqa: BLE001
         if log:
             log(f"No se pudo buscar CustomSkinLoader: {exc}")
         return False
+    if not candidates:
+        if log:
+            log("No se encontró CustomSkinLoader compatible en Modrinth.")
+        return False
 
-    chosen = None
-    for version in results:
-        if getattr(version, "slug", "") == "customskinloader":
-            chosen = version
+    if jpms:
+        # Los builds clásicos de Forge/NeoForge (ForgeV2, ForgeActive) no usan
+        # el arranque que libera clases de Minecraft: se prueban primero.
+        def _classic(version) -> bool:
+            filename = str((version.file or {}).get("filename") or "").lower()
+            return "forgev" in filename or "forgeactive" in filename
+
+        candidates = sorted(candidates, key=lambda v: 0 if _classic(v) else 1)
+
+    import tempfile
+
+    installed = False
+    with tempfile.TemporaryDirectory(prefix="csl-") as tmp:
+        tmp_dir = Path(tmp)
+        for version in candidates:
+            file_info = getattr(version, "file", None) or {}
+            filename = str(file_info.get("filename") or "")
+            if not filename.lower().endswith(".jar"):
+                continue
+            if filename in skip_names:
+                if log:
+                    log(f"  Se descarta {filename}: ya falló en este equipo.")
+                continue
+            target = tmp_dir / filename
+            try:
+                download_file(version.version_id, version.project_id, target)
+            except Exception:  # noqa: BLE001
+                continue
+            if jpms and jar_conflicts_with_minecraft(target):
+                if log:
+                    log(
+                        f"  {version.version_number} no sirve en Forge/NeoForge; "
+                        "probando otra versión..."
+                    )
+                continue
+            _remove_csl_files(instance)
+            instance.mods_dir.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(target, instance.mods_dir / filename)
+            if log:
+                log(f"CustomSkinLoader {version.version_number} instalado.")
+            installed = True
             break
-    if chosen is None and results:
-        chosen = results[0]
-    if chosen is None:
-        if log:
-            log("No se encontr? CustomSkinLoader compatible en Modrinth.")
-        return False
 
-    try:
-        install_version(chosen, instance.mods_dir)
-    except Exception as exc:
-        if log:
-            log(f"No se pudo instalar CustomSkinLoader: {exc}")
-        return False
-    if log:
-        log("CustomSkinLoader instalado.")
-    return True
+    if not installed and log:
+        log("No se encontró una versión de CustomSkinLoader compatible.")
+    return installed

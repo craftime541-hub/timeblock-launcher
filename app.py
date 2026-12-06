@@ -65,6 +65,7 @@ from mc.modrinth import (
     install_missing_dependencies,
     install_optifine,
     install_version,
+    jar_conflicts_with_minecraft,
     search_mods,
 )
 from mc.runner import prepare_launch
@@ -405,18 +406,24 @@ class LaunchWorker(QThread):
 
     def run(self) -> None:
         try:
+            from mc import skin as skin_service
+
             if self.instance.skin:
                 try:
-                    from mc import skin as skin_service
-
                     skin_service.apply_local_skin(
                         self.instance,
                         Path(self.instance.skin),
                         username=self.instance.username,
                     )
-                    skin_service.ensure_customskinloader(self.instance, log=self.message.emit)
                 except Exception as exc:  # noqa: BLE001
                     self.message.emit(f"No se pudo aplicar la skin local: {exc}")
+            # Repara también un CustomSkinLoader instalado que impida arrancar.
+            try:
+                skin_service.ensure_customskinloader(
+                    self.instance, log=self.message.emit
+                )
+            except Exception as exc:  # noqa: BLE001
+                self.message.emit(f"CustomSkinLoader: {exc}")
 
             account = dict(self.account) if self.account else None
             plan = prepare_launch(
@@ -1462,6 +1469,18 @@ class ModsWorker(QThread):
             except Exception as exc:  # noqa: BLE001
                 self.install_failed.emit(str(exc))
                 return
+            if self.instance.loader in {"forge", "neoforge"} and jar_conflicts_with_minecraft(path):
+                # Un mod con clases de Minecraft dentro no puede convivir con el
+                # módulo JPMS "minecraft": el juego moriría antes de arrancar.
+                try:
+                    path.unlink()
+                except OSError:
+                    pass
+                self.install_failed.emit(
+                    f"{path.name} trae clases de Minecraft y rompe el arranque "
+                    "de Forge/NeoForge; se conserva la versión instalada."
+                )
+                return
             self.install_done.emit(path.name)
             return
         try:
@@ -1522,6 +1541,7 @@ class ModsDialog(QDialog):
         self._icon_rows: dict[str, list[int]] = {}
         self._results: list = []
         self._deps_dismissed: set[str] = set()
+        self._pending_old_jar: Path | None = None
 
         title = QLabel("Gestión de mods")
         title.setObjectName("dialogTitle")
@@ -1822,6 +1842,15 @@ class ModsDialog(QDialog):
         self._worker.start()
 
     def _on_install_done(self, filename: str) -> None:
+        old = self._pending_old_jar
+        self._pending_old_jar = None
+        if old is not None and old.exists() and old.name != filename:
+            # Tras una actualización no debe quedar la versión anterior
+            # (mods duplicados hacen fallar a Forge/NeoForge).
+            try:
+                old.unlink()
+            except OSError:
+                pass
         self._refresh_installed()
         QMessageBox.information(self, "Mod instalado", f"Se instaló: {filename}")
 
@@ -1840,6 +1869,7 @@ class ModsDialog(QDialog):
         QMessageBox.information(self, "Dependencias", "\n\n".join(lines))
 
     def _on_install_failed(self, error: str) -> None:
+        self._pending_old_jar = None
         QMessageBox.critical(self, "Error al instalar", error)
 
     def _on_update(self) -> None:
@@ -1857,6 +1887,7 @@ class ModsDialog(QDialog):
         worker = self._take_worker()
         if worker is not None:
             return
+        self._pending_old_jar = path
         self._worker = ModsWorker(self.instance, self)
         self._worker.results.connect(self._on_results)
         self._worker.failed.connect(self._on_results_failed)
@@ -1930,7 +1961,18 @@ class ModsDialog(QDialog):
                 skipped += 1
                 continue
             try:
-                install_version(version, mods_dir)
+                new_path = install_version(version, mods_dir)
+                if (
+                    self.instance.loader in {"forge", "neoforge"}
+                    and jar_conflicts_with_minecraft(new_path)
+                ):
+                    # La nueva versión rompería el arranque: se conserva la actual.
+                    try:
+                        new_path.unlink()
+                    except OSError:
+                        pass
+                    failed += 1
+                    continue
                 if jar.exists():
                     jar.unlink()
                 updated += 1
@@ -1996,6 +2038,8 @@ class MainWindow(QMainWindow):
         self._pending_update: updates.UpdateInfo | None = None
         self._manual_update_check = False
         self.game_process: QProcess | None = None
+        self._game_log_fh = None
+        self._game_log_path: Path | None = None
         self._hidden_for_game = False
         self._shortcuts: list[QShortcut] = []
         self._meta_full = ""
@@ -3356,6 +3400,13 @@ class MainWindow(QMainWindow):
         process.started.connect(self._game_started)
 
         self.game_process = process
+        # Guarda la salida (stdout+stderr) del juego para poder diagnosticar
+        # crashes: gran parte de los errores de arranque solo van a stderr.
+        self._game_log_path = Path(instance.base_dir) / "last-game.log"
+        try:
+            self._game_log_fh = self._game_log_path.open("w", encoding="utf-8")
+        except OSError:
+            self._game_log_fh = None
         self.append_log("Lanzando Minecraft...")
         self.status.setText("Minecraft en ejecución")
         instance.mark_played()
@@ -3389,9 +3440,26 @@ class MainWindow(QMainWindow):
         )
         if data:
             self.append_log(data.rstrip())
+            if self._game_log_fh is not None:
+                try:
+                    self._game_log_fh.write(data)
+                    self._game_log_fh.flush()
+                except OSError:
+                    self._game_log_fh = None
+
+    def _close_game_log(self) -> None:
+        if self._game_log_fh is not None:
+            try:
+                self._game_log_fh.close()
+            except OSError:
+                pass
+            self._game_log_fh = None
 
     def _game_finished(self, code: int, _status) -> None:
+        self._close_game_log()
         self.append_log(f"Minecraft terminó (código {code}).")
+        if code != 0 and self._game_log_path is not None:
+            self.append_log(f"Salida guardada en: {self._game_log_path}")
         self.status.setText("Listo")
         if self.game_process:
             self.game_process.deleteLater()
@@ -3441,6 +3509,7 @@ class MainWindow(QMainWindow):
             open_path(instance.logs_dir)
 
     def _game_error(self, _error) -> None:
+        self._close_game_log()
         message = (
             self.game_process.errorString()
             if self.game_process

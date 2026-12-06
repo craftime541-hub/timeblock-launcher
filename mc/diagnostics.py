@@ -48,6 +48,14 @@ def _gather(instance) -> tuple[str, list[Path]]:
     if latest.exists():
         sources.append(latest)
         chunks.append(_tail(latest))
+    # Salida cruda del proceso (stdout+stderr) capturada por el launcher:
+    # muchos fallos de arranque (p. ej. módulos JPMS) solo van a stderr.
+    raw = getattr(instance, "base_dir", None)
+    if raw is not None:
+        game_output = Path(raw) / "last-game.log"
+        if game_output.exists():
+            sources.append(game_output)
+            chunks.append(_tail(game_output))
     crash = latest_crash_report(instance.game_dir)
     if crash is not None:
         sources.append(crash)
@@ -69,6 +77,19 @@ def analyze(instance) -> tuple[list[Finding], list[Path]]:
             return
         seen.add(title)
         findings.append(Finding(title, detail, fix))
+
+    if re.search(
+        r"ResolutionException|export package .* to module|Modules minecraft and",
+        text,
+    ):
+        add(
+            "Mod con clases de Minecraft (conflicto de módulos)",
+            "Un mod incluye clases de Minecraft y Forge/NeoForge cargan los "
+            "mods como módulos JPMS: el juego muere antes de arrancar.",
+            "TimeBlock Launcher reemplaza solo las versiones que rompen el "
+            "arranque (p. ej. CustomSkinLoader). Si sigue pasando, actualiza "
+            "o quita el último mod instalado desde Gestión de mods.",
+        )
 
     if re.search(r"UnsupportedClassVersionError|class file version \d+", text):
         add(

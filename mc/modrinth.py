@@ -292,6 +292,95 @@ def install_version(version: ModVersion, mods_dir: Path) -> Path:
     return path
 
 
+def jar_conflicts_with_minecraft(jar_path: Path) -> bool:
+    """True si el jar terminará con clases dentro de paquetes ``net.minecraft.*``.
+
+    Forge/NeoForge cargan los mods como módulos JPMS junto al módulo
+    ``minecraft``: si un mod también exporta un paquete de Minecraft el juego
+    muere antes de arrancar con
+    ``ResolutionException: Modules minecraft and <mod> export package ...``
+    (por ejemplo CustomSkinLoader 15.x en Minecraft 1.20.1). Fabric/Quilt no
+    usan módulos JPMS, así que ahí no aplica.
+
+    Se comprueban tres orígenes posibles:
+
+    1. clases ``net/minecraft/*`` dentro del propio jar,
+    2. lo mismo en los jars anidados (jar-jar),
+    3. ``mapping.xml``: cuando una clase propia del mod se remapea a una ruta
+       de Minecraft, el mod la libera en esa ruta al instalarse (así aparece
+       ``net/minecraft/client/renderer/IImageBuffer.class`` en CustomSkinLoader).
+    """
+    import io
+    import xml.etree.ElementTree as ET
+    import zipfile
+
+    def has_vanilla_class(names) -> bool:
+        return any(
+            name.startswith("net/minecraft/") and name.endswith(".class")
+            for name in names
+        )
+
+    def mapping_moves_to_vanilla(data: bytes, class_paths: set[str]) -> bool:
+        try:
+            root = ET.fromstring(data.decode("utf-8", "replace"))
+        except ET.ParseError:
+            return False
+        for entry in root.findall("class"):
+            name = (entry.get("name") or "").strip()
+            if not name or name.startswith("net/minecraft/"):
+                continue
+            if f"{name}.class" not in class_paths:
+                continue
+            for mapped in entry.findall("name"):
+                target = (mapped.text or "").strip()
+                if target.startswith("net/minecraft/"):
+                    return True
+        return False
+
+    try:
+        with zipfile.ZipFile(jar_path) as archive:
+            names = archive.namelist()
+            if has_vanilla_class(names):
+                return True
+            class_paths = {n for n in names if n.endswith(".class")}
+            xmls: list[bytes] = [
+                archive.read(n)
+                for n in names
+                if n.endswith(".xml") and "mapping" in n
+            ]
+            nested_archives = []
+            for name in names:
+                if not (
+                    name.startswith("META-INF/jar-jar/") and name.endswith(".jar")
+                ):
+                    continue
+                try:
+                    nested_archives.append(
+                        zipfile.ZipFile(io.BytesIO(archive.read(name)))
+                    )
+                except Exception:  # noqa: BLE001
+                    continue
+            for nested in nested_archives:
+                with nested:
+                    nested_names = nested.namelist()
+                    if has_vanilla_class(nested_names):
+                        return True
+                    class_paths.update(
+                        n for n in nested_names if n.endswith(".class")
+                    )
+                    xmls.extend(
+                        nested.read(n)
+                        for n in nested_names
+                        if n.endswith(".xml") and "mapping" in n
+                    )
+            for data in xmls:
+                if mapping_moves_to_vanilla(data, class_paths):
+                    return True
+    except Exception:  # noqa: BLE001
+        return False
+    return False
+
+
 def _load_mod_metadata(jar_path: Path) -> dict | None:
     """Lee fabric.mod.json / mods.toml dentro de un jar."""
     import zipfile
