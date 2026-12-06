@@ -297,11 +297,15 @@ def _candidate_versions(instance: Instance) -> list:
     return results
 
 
-def ensure_customskinloader(instance: Instance, *, log=None) -> bool:
+def ensure_customskinloader(
+    instance: Instance, *, log=None, install_even_without_skin: bool = False
+) -> bool:
     """Instala (o repara) CustomSkinLoader para la skin local.
 
     En Forge/NeoForge descarta las versiones que traen clases de Minecraft
     dentro del jar: provocan ``ResolutionException`` y el juego no arranca.
+    Con ``install_even_without_skin`` también se instala si la instancia aún
+    no tiene skin (se usa al crear una instancia nueva).
     Devuelve True si la instancia queda lista; False si no aplica.
     """
     if instance.loader not in {"fabric", "forge", "neoforge"}:
@@ -336,11 +340,14 @@ def ensure_customskinloader(instance: Instance, *, log=None) -> bool:
             )
         skip_names = {jar.name for jar in jars}
         _remove_csl_files(instance)
-    if not instance.skin:
+    if not instance.skin and not install_even_without_skin:
         return True
 
     if log:
-        log("Instalando CustomSkinLoader para mostrar la skin en el juego...")
+        if instance.skin:
+            log("Instalando CustomSkinLoader para mostrar la skin en el juego...")
+        else:
+            log("Instalando CustomSkinLoader en la instancia...")
     try:
         candidates = _candidate_versions(instance)
     except Exception as exc:  # noqa: BLE001

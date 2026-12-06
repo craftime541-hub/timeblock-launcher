@@ -7,8 +7,10 @@ instancia.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
+import shutil
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
@@ -232,14 +234,130 @@ def get_project_versions(
     return versions
 
 
+def _fetch_url(url: str, destination: Path) -> None:
+    """Descarga ``url`` a ``destination``."""
+    request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+    with urllib.request.urlopen(request, timeout=180) as response:
+        destination.write_bytes(response.read())
+
+
+def _safe_rel(raw) -> str | None:
+    """Ruta relativa segura dentro de la instancia (sin ``..`` ni absoluta)."""
+    rel = str(raw or "").replace("\\", "/").strip()
+    if not rel or rel.startswith("/") or rel.endswith("/"):
+        return None
+    parts = [part for part in rel.split("/") if part not in ("", ".")]
+    if not parts or ".." in parts or ":" in parts[0]:
+        return None
+    return "/".join(parts)
+
+
+def _install_mrpack(
+    version: ModVersion, mods_dir: Path, log=None
+) -> Path | None:
+    """Instala un ``.mrpack`` de Modrinth dentro de la instancia.
+
+    OptiFine (y otros packs) se publican como paquete: se descargan los
+    archivos que lista ``modrinth.index.json`` (solo los de cliente) dentro de
+    la instancia y se aplican los ``overrides/`` encima. Devuelve el primer
+    jar instalado o ``None``.
+    """
+    import tempfile
+    import zipfile
+
+    game_dir = mods_dir.parent
+    url = str((version.file or {}).get("url") or "")
+    if not url:
+        return None
+
+    installed: Path | None = None
+    with tempfile.TemporaryDirectory(prefix="mrpack-") as tmp:
+        pack_path = Path(tmp) / "pack.mrpack"
+        _fetch_url(url, pack_path)
+        with zipfile.ZipFile(pack_path) as pack:
+            try:
+                index = json.loads(
+                    pack.read("modrinth.index.json").decode("utf-8")
+                )
+            except (KeyError, UnicodeDecodeError, ValueError) as exc:
+                raise ModrinthError(
+                    "El paquete .mrpack no trae un modrinth.index.json válido."
+                ) from exc
+
+            entries = [
+                entry
+                for entry in index.get("files") or []
+                if isinstance(entry, dict)
+                and (entry.get("env") or {}).get("client") != "unsupported"
+            ]
+            if log:
+                log(
+                    f"Descargando el paquete OptiFine "
+                    f"({len(entries)} archivos)…"
+                )
+            for entry in entries:
+                rel = _safe_rel(entry.get("path"))
+                if rel is None:
+                    continue
+                links = [
+                    str(link)
+                    for link in entry.get("downloads") or []
+                    if str(link).startswith("http")
+                ]
+                if not links:
+                    continue
+                dest = game_dir / rel
+                try:
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    _fetch_url(links[0], dest)
+                except Exception as exc:  # noqa: BLE001
+                    raise ModrinthError(
+                        f"No se pudo descargar {rel}: {exc}"
+                    ) from exc
+                expected = (entry.get("hashes") or {}).get("sha1")
+                if expected:
+                    digest = hashlib.sha1(dest.read_bytes()).hexdigest()
+                    if digest != str(expected).lower():
+                        raise ModrinthError(
+                            f"El archivo {rel} llegó dañado (hash distinto)."
+                        )
+                if (
+                    installed is None
+                    and rel.startswith("mods/")
+                    and rel.endswith(".jar")
+                ):
+                    installed = dest
+
+            for name in pack.namelist():
+                if not name.startswith("overrides/"):
+                    continue
+                rel = _safe_rel(name[len("overrides/") :])
+                if rel is None:
+                    continue
+                dest = game_dir / rel
+                try:
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    with pack.open(name) as src, dest.open("wb") as out:
+                        shutil.copyfileobj(src, out)
+                except OSError:
+                    continue
+
+    if installed is None:
+        raise ModrinthError(
+            "El paquete de OptiFine no incluye mods para esta instancia."
+        )
+    return installed
+
+
 def install_optifine(
-    loader: str, game_version: str, mods_dir: Path
+    loader: str, game_version: str, mods_dir: Path, log=None
 ) -> tuple[str, Path] | None:
     """Instala OptiFine para el loader indicado dentro de la instancia.
 
-    Devuelve ``(slug, ruta_jar)`` o ``None`` si no hay una versión
-    compatible. OptiFine se distribuye como un mod más del loader
-    (Fabric, Forge o NeoForge).
+    En Modrinth, OptiFine para Fabric/NeoForge se publica como paquete
+    ``.mrpack`` (no como jar suelto): si la versión trae un jar se instala
+    ese; si trae un paquete se instala el paquete. Devuelve
+    ``(slug, ruta)`` o ``None`` si no hay una versión compatible.
     """
     slug = f"optifine-for-{loader}"
     project = get_mod(slug)
@@ -256,13 +374,41 @@ def install_optifine(
     ]
     if not versions:
         return None
-    version = sorted(versions, key=_sort_key, reverse=True)[0]
-    files = [item for item in version.files if str(item.get("filename") or "").lower().endswith(".jar")]
-    if not files:
-        raise ModrinthError(f"El mod {version.slug} no tiene un jar de descarga para {game_version}.")
-    version.files = files
-    path = install_version(version, mods_dir)
-    return (project.slug, path)
+    ordered = sorted(versions, key=_sort_key, reverse=True)
+
+    # 1) Preferir un jar suelto (comportamiento clásico).
+    for version in ordered:
+        jars = [
+            item
+            for item in version.files
+            if str(item.get("filename") or "").lower().endswith(".jar")
+        ]
+        if not jars:
+            continue
+        version.files = jars
+        return (project.slug, install_version(version, mods_dir))
+
+    # 2) Paquete .mrpack (así se publica OptiFine en Modrinth).
+    last_error: Exception | None = None
+    for version in ordered:
+        mrpacks = [
+            item
+            for item in version.files
+            if str(item.get("filename") or "").lower().endswith(".mrpack")
+        ]
+        if not mrpacks:
+            continue
+        version.files = mrpacks
+        try:
+            path = _install_mrpack(version, mods_dir, log=log)
+        except Exception as exc:  # noqa: BLE001
+            last_error = exc
+            continue
+        if path is not None:
+            return (project.slug, path)
+    if last_error is not None:
+        raise ModrinthError(str(last_error))
+    return None
 
 
 def download_file(version_id: str, project_id: str, destination: Path) -> Path:

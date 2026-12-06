@@ -1,29 +1,29 @@
-﻿# TimeBlock Launcher 1.0.7
+﻿# TimeBlock Launcher 1.0.8
 
-Corrección de un cierre inmediato al jugar con Forge 1.20.1.
+OptiFine ahora sí se instala y las instancias nuevas traen CustomSkinLoader listo.
+
+## Novedades
+
+- **OptiFine instalable desde el launcher:** en Modrinth, OptiFine para Fabric/NeoForge se publica como paquete (`.mrpack`), no como jar suelto; el launcher ahora entiende ese formato: descarga todos los mods del paquete, aplica sus configuraciones y deja la instancia lista (probado en Fabric 1.20.1, Fabric 1.21.1 y NeoForge 1.21.1).
+- **CustomSkinLoader automático al crear una instancia:** al terminar de instalar una instancia Fabric/Forge/NeoForge, el launcher descarga solo la versión de CustomSkinLoader compatible con esa versión de Minecraft y loader (en Forge/NeoForge prioriza los builds que no rompen el arranque). La skin local funcionará sin configurar nada más.
 
 ## Correcciones
 
-- **Forge/NeoForge cerraba con código 1 al iniciar:** CustomSkinLoader 15.x libera una clase dentro de `net.minecraft.client.renderer`, lo que choca con los módulos JPMS de Minecraft (`ResolutionException: Modules minecraft and customskinloader export package ...`) y el juego muere antes de arrancar. El launcher ahora:
-  - detecta esos mods (revisa el jar, los jars anidados y su `mapping.xml`),
-  - reemplaza solo la versión incompatible por una compatible (p. ej. `14.28-ForgeV2`) al iniciar,
-  - descarta en **Actualizar todo** cualquier versión que rompa el arranque.
-- **Salida del juego guardada:** stdout+stderr queda en `last-game.log` dentro de la instancia y el diagnóstico lo revisa; antes los errores de arranque solo se veían en pantalla y se perdían.
-- **Actualización de mods:** al actualizar un mod se elimina la versión anterior (evita mods duplicados que hacen fallar a Forge/NeoForge).
+- **OptiFine en Forge:** Modrinth no publica OptiFine para Forge; el mensaje ahora lo explica y ofrece abrir optifine.net para descargarlo y arrastrar el `.jar` a la instancia.
+- Mensajes más claros cuando no existe una versión compatible.
 
 ## Notas
 
-- La skin local sigue necesitando **Fabric, Forge o NeoForge** + CustomSkinLoader; el mod se instala y se repara solo al iniciar la instancia.
-- Las instancias Fabric/Quilt no se ven afectadas por este cambio.
+- La skin local sigue necesitando **Fabric, Forge o NeoForge** + CustomSkinLoader; ahora el mod se instala solo al crear la instancia y se repara solo al iniciar.
 - Si vienes de 1.0.2/1.0.3, actualiza manualmente una vez por el bug de SHA-256.
 
 ## Instalación
 
-1. Descarga y descomprime `TimeBlockLauncher-1.0.7-win64.zip`.
+1. Descarga y descomprime `TimeBlockLauncher-1.0.8-win64.zip`.
 2. Ejecuta `TimeBlockLauncher.exe`.
 
 SHA-256 del ZIP:
 
 ```
-39dbbf01d090d09eacc3ba42bc80febcd499f6f79619053f47f42c09e4d6920b
+f1331dc4d30a58006b106e7c332c841ae27bdf0216504ae8e980170a1d4d7055
 ```

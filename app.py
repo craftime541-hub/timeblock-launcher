@@ -1514,17 +1514,51 @@ class OptiFineWorker(QThread):
         game_version = self.instance.mc_version
         try:
             self.message.emit(f"Buscando OptiFine compatible ({loader} {game_version})...")
-            result = install_optifine(loader, game_version, self.instance.mods_dir)
+            result = install_optifine(
+                loader, game_version, self.instance.mods_dir, log=self.message.emit
+            )
         except Exception as exc:  # noqa: BLE001
             self.install_failed.emit(str(exc))
             return
         if result is None:
-            self.install_failed.emit(
-                f"No se encontró OptiFine para {loader} en Minecraft {game_version}."
-            )
+            if loader == "forge":
+                self.install_failed.emit(
+                    "No hay OptiFine para Forge en Minecraft "
+                    f"{game_version} en Modrinth.\n\n"
+                    "El OptiFine oficial solo se publica en optifine.net: "
+                    "descárgalo ahí y arrastra el .jar a la instancia con el "
+                    "botón «Gestión de mods»."
+                )
+            else:
+                self.install_failed.emit(
+                    f"No se encontró OptiFine para {loader} en Minecraft "
+                    f"{game_version}."
+                )
             return
         slug, path = result
         self.install_done.emit(f"{slug} → {path.name}")
+
+
+class CslInstallWorker(QThread):
+    """Instala CustomSkinLoader en segundo plano (sin bloquear la GUI)."""
+
+    message = Signal(str)
+
+    def __init__(self, instance: Instance, parent=None) -> None:
+        super().__init__(parent)
+        self.instance = instance
+
+    def run(self) -> None:
+        from mc import skin as skin_service
+
+        try:
+            skin_service.ensure_customskinloader(
+                self.instance,
+                log=self.message.emit,
+                install_even_without_skin=True,
+            )
+        except Exception as exc:  # noqa: BLE001
+            self.message.emit(f"CustomSkinLoader: {exc}")
 
 
 class ModsDialog(QDialog):
@@ -2031,6 +2065,7 @@ class MainWindow(QMainWindow):
         self._launch_instance_id: str | None = None
         self._user_stopped = False
         self.optifine_worker: OptiFineWorker | None = None
+        self.csl_worker: CslInstallWorker | None = None
         self._deps_worker: ModsWorker | None = None
         self.manifest_worker: ManifestWorker | None = None
         self.update_worker: UpdateCheckWorker | None = None
@@ -3255,6 +3290,26 @@ class MainWindow(QMainWindow):
         self.append_log("Instalación completada. ¡Listo para jugar!")
         self.load_instances(instance.id)
         self._refresh_buttons()
+        self._auto_install_csl(instance)
+
+    def _auto_install_csl(self, instance: Instance) -> None:
+        """Al crear una instancia, deja CustomSkinLoader listo para su versión."""
+        if instance.loader not in ("fabric", "forge", "neoforge"):
+            return
+        if self.csl_worker is not None:
+            return
+        worker = CslInstallWorker(instance, self)
+        worker.message.connect(self.append_log)
+        worker.finished.connect(
+            lambda w=worker: self._csl_finished(w)
+        )
+        self.csl_worker = worker
+        worker.start()
+
+    def _csl_finished(self, worker: CslInstallWorker) -> None:
+        if self.csl_worker is worker:
+            self.csl_worker = None
+        worker.deleteLater()
 
     def _install_failed(self, error: str) -> None:
         self.install_worker = None
@@ -3649,7 +3704,16 @@ class MainWindow(QMainWindow):
         self.status.setText("No se pudo instalar OptiFine")
         self.append_log(f"OptiFine: {error}")
         self._refresh_buttons()
-        QMessageBox.critical(self, "OptiFine", error)
+        box = QMessageBox(QMessageBox.Icon.Critical, "OptiFine", error, self)
+        open_btn = None
+        if "optifine.net" in error:
+            open_btn = box.addButton(
+                "Abrir optifine.net", QMessageBox.ButtonRole.AcceptRole
+            )
+        box.addButton(QMessageBox.StandardButton.Close)
+        box.exec()
+        if open_btn is not None and box.clickedButton() is open_btn:
+            QDesktopServices.openUrl(QUrl("https://optifine.net/downloads"))
 
     def copy_instance_path(self, instance: Instance) -> None:
         QApplication.clipboard().setText(str(instance.base_dir))
