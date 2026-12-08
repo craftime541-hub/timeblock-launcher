@@ -74,7 +74,8 @@ class ModVersion:
         target = game_version.strip().lower()
         if target not in {version.strip().lower() for version in self.game_versions}:
             return False
-        return loader.lower() in {name.lower() for name in self.loaders}
+        accepted = set(_accepted_loaders(loader))
+        return bool(accepted & {name.lower() for name in self.loaders})
 
 
 def _get(path: str, params: dict | None = None) -> dict:
@@ -116,6 +117,32 @@ def _project_from_hit(hit: dict) -> ModProject | None:
     )
 
 
+def _accepted_loaders(loader: str) -> list[str]:
+    """Loaders aceptados para una instancia.
+
+    Quilt puede ejecutar la mayoría de mods de Fabric, así que en búsquedas de
+    Quilt también aceptamos versiones publicadas como ``fabric``.
+    """
+    name = (loader or "").strip().lower()
+    if name == "quilt":
+        return ["quilt", "fabric"]
+    return [name] if name else []
+
+
+def _pick_best_version(
+    versions: list[ModVersion], game_version: str, loader: str
+) -> ModVersion | None:
+    """Elige la versión más reciente compatible con el juego/loader."""
+    compatible = [
+        version
+        for version in versions
+        if version.file and version.compatible_with(game_version, loader)
+    ]
+    if not compatible:
+        return None
+    return sorted(compatible, key=_sort_key, reverse=True)[0]
+
+
 def _hit_version(hit: dict) -> ModVersion | None:
     version_id = hit.get("latest_version")
     if not version_id:
@@ -140,14 +167,49 @@ def _hit_version(hit: dict) -> ModVersion | None:
     )
 
 
+def _version_from_hit(
+    hit: dict, game_version: str, loader: str
+) -> ModVersion | None:
+    """Resuelve una versión instalable compatible con el juego/loader.
+
+    No se usa ``latest_version`` del hit porque puede apuntar a otra
+    combinación de Minecraft/loader (p. ej. la build de Fabric más nueva
+    cuando el usuario busca para Forge 1.20.1). En su lugar se pide al API la
+    lista de versiones ya filtrada por juego y loader.
+    """
+    project_id = str(
+        hit.get("project_id") or hit.get("id") or hit.get("slug") or ""
+    ).strip()
+    if not project_id:
+        return None
+    try:
+        versions = get_project_versions(
+            project_id,
+            loaders=_accepted_loaders(loader),
+            game_versions=[game_version],
+        )
+    except ModrinthError:
+        return None
+    version = _pick_best_version(versions, game_version, loader)
+    if version is None:
+        return None
+    version.title = hit.get("title") or hit.get("slug") or version.title
+    version.icon_url = hit.get("icon_url") or version.icon_url
+    version.description = hit.get("description") or version.description
+    if not version.slug:
+        version.slug = str(hit.get("slug") or project_id)
+    return version
+
+
 def search_mods(
     query: str, game_version: str, loader: str, limit: int = 20
 ) -> list[ModVersion]:
     """Busca mods compatibles con la versión y loader indicados."""
+    loaders = _accepted_loaders(loader)
     facets = [
         ["project_type:mod"],
         [f"versions:{game_version}"],
-        [f"loaders:{loader}"],
+        [f"categories:{name}" for name in loaders] or [f"categories:{loader}"],
     ]
     data = _get(
         "/search",
@@ -156,8 +218,8 @@ def search_mods(
     results: list[ModVersion] = []
     seen: set[str] = set()
     for hit in data.get("hits") or []:
-        version = _hit_version(hit)
-        if version is None or not version.compatible_with(game_version, loader):
+        version = _version_from_hit(hit, game_version, loader)
+        if version is None:
             continue
         if version.project_id in seen:
             continue
