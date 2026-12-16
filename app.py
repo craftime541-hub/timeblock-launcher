@@ -57,7 +57,7 @@ from PySide6.QtWidgets import (
 
 from mc import __version__
 from mc import diagnostics, transfer, updates, updater
-from mc.branding import APP_DESCRIPTION, APP_NAME
+from mc.branding import APP_DESCRIPTION, APP_NAME, ISSUES_URL, NEW_ISSUE_URL
 from mc.instance import Instance
 from mc.manifest import load_manifest
 from mc.modrinth import (
@@ -1176,6 +1176,307 @@ class MicrosoftLoginWorker(QThread):
             self.success.emit(account)
         except Exception as exc:  # noqa: BLE001
             self.failed.emit(str(exc))
+
+
+
+class ReportDialog(QDialog):
+    def __init__(self, main_window: "MainWindow", parent=None) -> None:
+        super().__init__(parent or main_window)
+        self.main = main_window
+        self.setWindowTitle("Reportar un problema")
+        self.setWindowIcon(QApplication.windowIcon())
+        self.setMinimumSize(760, 680)
+        self._screenshots: list[Path] = []
+
+        title = QLabel("Reportar un problema")
+        title.setObjectName("dialogTitle")
+        hint = QLabel(
+            "Describe qu? pas? y adjunta capturas. Al abrir GitHub podr?s "
+            "pegarlas o arrastrarlas al reporte; tambi?n puedes guardar un ZIP "
+            "con las capturas y los logs para adjuntarlo."
+        )
+        hint.setObjectName("hint")
+        hint.setWordWrap(True)
+
+        self.type_combo = QComboBox()
+        self.type_combo.addItem("Error / bug", "bug")
+        self.type_combo.addItem("Sugerencia / mejora", "idea")
+        self.type_combo.addItem("Pregunta", "question")
+
+        self.title_edit = QLineEdit()
+        self.title_edit.setPlaceholderText("Ejemplo: El juego no abre al usar Forge 1.20.1")
+
+        self.desc_edit = QPlainTextEdit()
+        self.desc_edit.setPlaceholderText(
+            "Qu? pas?:\n\n"
+            "Pasos para reproducirlo:\n1.\n2.\n3.\n\n"
+            "Qu? esperabas que pasara:\n"
+        )
+
+        self.include_diag_check = QCheckBox("Incluir diagn?stico (versi?n, SO, instancia y logs recientes)")
+        self.include_diag_check.setChecked(True)
+
+        shots_label = QLabel("Capturas")
+        shots_label.setObjectName("section")
+        self.shots_list = QListWidget()
+        self.shots_list.setSelectionMode(QListWidget.SelectionMode.ExtendedSelection)
+        self.shots_list.setMinimumHeight(120)
+        self.add_shots_btn = QPushButton("Agregar capturas...")
+        self.add_shots_btn.setObjectName("ghost")
+        self.add_shots_btn.clicked.connect(self._add_screenshots)
+        self.remove_shot_btn = QPushButton("Quitar")
+        self.remove_shot_btn.setObjectName("ghost")
+        self.remove_shot_btn.clicked.connect(self._remove_selected)
+        self.open_shot_btn = QPushButton("Ver")
+        self.open_shot_btn.setObjectName("ghost")
+        self.open_shot_btn.clicked.connect(self._open_selected)
+
+        shots_buttons = QHBoxLayout()
+        shots_buttons.setSpacing(6)
+        shots_buttons.addWidget(self.add_shots_btn)
+        shots_buttons.addWidget(self.remove_shot_btn)
+        shots_buttons.addWidget(self.open_shot_btn)
+        shots_buttons.addStretch(1)
+
+        self.status = QLabel("")
+        self.status.setObjectName("hint")
+        self.status.setWordWrap(True)
+
+        form = QFormLayout()
+        form.setContentsMargins(0, 0, 0, 0)
+        form.setSpacing(10)
+        form.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
+        form.addRow("Tipo", self.type_combo)
+        form.addRow("T?tulo", self.title_edit)
+        form.addRow("Descripci?n", self.desc_edit)
+        form.addRow("", self.include_diag_check)
+
+        actions = QHBoxLayout()
+        actions.setSpacing(8)
+        self.copy_btn = QPushButton("Copiar reporte")
+        self.copy_btn.clicked.connect(self._copy_report)
+        self.zip_btn = QPushButton("Guardar paquete ZIP")
+        self.zip_btn.clicked.connect(self._save_zip)
+        self.github_btn = QPushButton("Abrir en GitHub")
+        self.github_btn.setObjectName("primary")
+        self.github_btn.clicked.connect(self._open_github)
+        self.close_btn = QPushButton("Cerrar")
+        self.close_btn.clicked.connect(self.reject)
+        actions.addWidget(self.copy_btn)
+        actions.addWidget(self.zip_btn)
+        actions.addStretch(1)
+        actions.addWidget(self.close_btn)
+        actions.addWidget(self.github_btn)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(22, 22, 22, 22)
+        layout.setSpacing(12)
+        layout.addWidget(title)
+        layout.addWidget(hint)
+        layout.addLayout(form)
+        layout.addWidget(shots_label)
+        layout.addWidget(self.shots_list, 1)
+        layout.addLayout(shots_buttons)
+        layout.addWidget(self.status)
+        layout.addLayout(actions)
+
+    # ------------------------------------------------------------- screenshots
+    def _add_screenshots(self) -> None:
+        files, _ = QFileDialog.getOpenFileNames(
+            self,
+            "Seleccionar capturas",
+            str(Path.home()),
+            "Im?genes (*.png *.jpg *.jpeg *.webp *.bmp *.gif);;Todos los archivos (*.*)",
+        )
+        added = 0
+        for name in files:
+            path = Path(name)
+            if path.exists() and path not in self._screenshots:
+                self._screenshots.append(path)
+                item = QListWidgetItem(path.name)
+                item.setToolTip(str(path))
+                item.setData(Qt.ItemDataRole.UserRole, str(path))
+                self.shots_list.addItem(item)
+                added += 1
+        if added:
+            self.status.setText(f"{len(self._screenshots)} captura(s) seleccionada(s).")
+
+    def _selected_paths(self) -> list[Path]:
+        paths: list[Path] = []
+        for item in self.shots_list.selectedItems():
+            raw = item.data(Qt.ItemDataRole.UserRole)
+            if raw:
+                paths.append(Path(str(raw)))
+        return paths
+
+    def _remove_selected(self) -> None:
+        selected = set(str(p) for p in self._selected_paths())
+        if not selected:
+            return
+        keep: list[Path] = []
+        self.shots_list.clear()
+        for path in self._screenshots:
+            if str(path) in selected:
+                continue
+            keep.append(path)
+            item = QListWidgetItem(path.name)
+            item.setToolTip(str(path))
+            item.setData(Qt.ItemDataRole.UserRole, str(path))
+            self.shots_list.addItem(item)
+        self._screenshots = keep
+        self.status.setText(f"{len(self._screenshots)} captura(s) seleccionada(s).")
+
+    def _open_selected(self) -> None:
+        paths = self._selected_paths() or self._screenshots[:1]
+        for path in paths:
+            open_path(path)
+
+    # ----------------------------------------------------------------- report
+    def _current_instance(self):
+        return self.main._current_instance()
+
+    def _collect_context(self) -> str:
+        import platform
+
+        lines = [
+            f"- Launcher: {APP_NAME} {__version__}",
+            f"- Sistema: {platform.system()} {platform.release()} ({platform.version()})",
+            f"- Python: {platform.python_version()}",
+            f"- Ejecutable: {'s? (frozen)' if getattr(sys, 'frozen', False) else 'no (c?digo fuente)'}",
+            f"- Carpeta de datos: {self.main.app_paths.root}",
+        ]
+        instance = self._current_instance()
+        if instance:
+            mods_count = 0
+            try:
+                if instance.mods_dir.exists():
+                    mods_count = len([p for p in instance.mods_dir.glob('*.jar') if p.is_file()])
+            except OSError:
+                mods_count = 0
+            lines.extend(
+                [
+                    f"- Instancia: {instance.name} ({instance.id})",
+                    f"- Minecraft: {instance.mc_version}",
+                    f"- Loader: {instance.loader} {instance.loader_version or ''}".rstrip(),
+                    f"- Java: {instance.java or 'autom?tico'}",
+                    f"- Memoria: {instance.memory}",
+                    f"- Mods instalados: {mods_count}",
+                    f"- Carpeta instancia: {instance.base_dir}",
+                ]
+            )
+            try:
+                findings, sources = diagnostics.analyze(instance)
+            except Exception:
+                findings, sources = [], []
+            if findings:
+                lines.append("- Diagn?stico detectado:")
+                for finding in findings[:5]:
+                    lines.append(f"  - {finding.title}: {finding.detail}")
+            if sources:
+                lines.append("- Logs revisados:")
+                for source in sources[:5]:
+                    lines.append(f"  - {source}")
+        else:
+            lines.append("- Instancia: (ninguna seleccionada)")
+        return "\n".join(lines)
+
+    def _build_report(self) -> tuple[str, str]:
+        kind = str(self.type_combo.currentData() or "bug")
+        kind_label = self.type_combo.currentText()
+        title = self.title_edit.text().strip() or "Reporte de problema"
+        desc = self.desc_edit.toPlainText().strip() or "(sin descripci?n)"
+        shots = self._screenshots
+        shot_lines = "\n".join(f"- {p.name}" for p in shots) if shots else "- (sin capturas seleccionadas)"
+
+        body_parts = [
+            f"## Tipo\n{kind_label}",
+            f"## Qu? pas?\n{desc}",
+            "## Capturas\n"
+            + (
+                "Adjunto capturas en este reporte (nombres):\n" + shot_lines
+                if shots
+                else "No se adjuntaron capturas. Si puedes, agrega una imagen o video."
+            ),
+        ]
+        if self.include_diag_check.isChecked():
+            body_parts.append("## Contexto\n" + self._collect_context())
+        body_parts.append(
+            "## Notas\n"
+            "Generado desde TimeBlock Launcher. Si guardaste el ZIP, adj?ntalo en GitHub "
+            "(contiene capturas y logs)."
+        )
+        body = "\n\n".join(body_parts).strip() + "\n"
+
+        prefix = {
+            "bug": "[Bug]",
+            "idea": "[Sugerencia]",
+            "question": "[Pregunta]",
+        }.get(kind, "[Reporte]")
+        issue_title = f"{prefix} {title}"
+        return issue_title, body
+
+    # ---------------------------------------------------------------- actions
+    def _copy_report(self) -> None:
+        _, body = self._build_report()
+        QApplication.clipboard().setText(body)
+        self.status.setText("Reporte copiado al portapapeles.")
+
+    def _save_zip(self) -> None:
+        import zipfile
+        from datetime import datetime
+
+        issue_title, body = self._build_report()
+        default_name = f"reporte-timeblock-{datetime.now().strftime('%Y%m%d-%H%M%S')}.zip"
+        target, _ = QFileDialog.getSaveFileName(
+            self,
+            "Guardar paquete de reporte",
+            str(Path.home() / "Desktop" / default_name),
+            "ZIP (*.zip)",
+        )
+        if not target:
+            return
+        target_path = Path(target)
+        try:
+            with zipfile.ZipFile(target_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                zf.writestr("reporte.txt", body)
+                zf.writestr("titulo.txt", issue_title + "\n")
+                # Capturas seleccionadas
+                for shot in self._screenshots:
+                    if shot.exists() and shot.is_file():
+                        zf.write(shot, arcname=f"capturas/{shot.name}")
+                # Logs ?tiles
+                instance = self._current_instance()
+                if self.include_diag_check.isChecked() and instance:
+                    for name, path in (
+                        ("logs/last-game.log", instance.base_dir / "last-game.log"),
+                        ("logs/latest.log", instance.logs_dir / "latest.log"),
+                    ):
+                        if path.exists() and path.is_file() and path.stat().st_size <= 2_000_000:
+                            zf.write(path, arcname=name)
+                    crash = diagnostics.latest_crash_report(instance.game_dir)
+                    if crash and crash.exists() and crash.is_file() and crash.stat().st_size <= 2_000_000:
+                        zf.write(crash, arcname=f"logs/{crash.name}")
+        except OSError as exc:
+            QMessageBox.warning(self, "No se pudo guardar", f"No se pudo crear el ZIP:\n{exc}")
+            return
+        self.status.setText(f"Paquete guardado: {target_path}")
+        open_path(target_path.parent)
+
+    def _open_github(self) -> None:
+        import urllib.parse
+
+        issue_title, body = self._build_report()
+        # GitHub limita la longitud de la URL; recortamos el cuerpo si hace falta.
+        max_body = 6000
+        body_url = body
+        if len(body_url) > max_body:
+            body_url = body_url[:max_body].rstrip() + "\n\n(Reporte recortado por longitud de URL. Adjunta el ZIP generado.)\n"
+        query = urllib.parse.urlencode({"title": issue_title, "body": body_url})
+        url = f"{NEW_ISSUE_URL}?{query}"
+        QDesktopServices.openUrl(QUrl(url))
+        self.status.setText(
+            "Se abri? GitHub. Adjunta ah? tus capturas (arrastrar y soltar) o el ZIP guardado."
+        )
 
 
 class SettingsDialog(QDialog):
@@ -2579,11 +2880,16 @@ class MainWindow(QMainWindow):
         self.update_btn.setObjectName("ghost")
         self.update_btn.setToolTip("Buscar actualizaciones del launcher")
         self.update_btn.clicked.connect(lambda: self._check_updates(manual=True))
+        self.report_btn = QPushButton("Reportar")
+        self.report_btn.setObjectName("ghost")
+        self.report_btn.setToolTip("Reportar un error o sugerencia")
+        self.report_btn.clicked.connect(self.open_report_dialog)
         buttons_row = QHBoxLayout()
         buttons_row.setSpacing(4)
         buttons_row.addWidget(self.settings_btn)
         buttons_row.addWidget(self.data_btn)
         buttons_row.addWidget(self.update_btn)
+        buttons_row.addWidget(self.report_btn)
         buttons_row.addStretch(1)
 
         layout.addLayout(brand_row)
@@ -2925,6 +3231,7 @@ class MainWindow(QMainWindow):
         self.stop_btn.setEnabled(running)
         self.stop_btn.setVisible(running)
         self.settings_btn.setEnabled(not busy)
+        self.report_btn.setEnabled(not busy)
         self.instance_list.setEnabled(not busy)
         self.search.setEnabled(not busy)
         self.more_btn.setEnabled(has_instance and not busy)
@@ -3959,10 +4266,14 @@ class MainWindow(QMainWindow):
                 "Archivos revisados:\n" + "\n".join(details)
             )
         open_btn = box.addButton("Abrir logs", QMessageBox.ButtonRole.ActionRole)
+        report_btn = box.addButton("Reportar problema", QMessageBox.ButtonRole.ActionRole)
         box.addButton("Cerrar", QMessageBox.ButtonRole.AcceptRole)
         box.exec()
-        if box.clickedButton() is open_btn:
+        clicked = box.clickedButton()
+        if clicked is open_btn:
             open_path(instance.logs_dir)
+        elif clicked is report_btn:
+            self.open_report_dialog()
 
     def _game_error(self, _error) -> None:
         self._close_game_log()
@@ -3980,7 +4291,16 @@ class MainWindow(QMainWindow):
                 app.setQuitOnLastWindowClosed(True)
             self.show()
             self.activateWindow()
-        QMessageBox.critical(self, "Minecraft", message)
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Critical)
+        box.setWindowTitle("Minecraft")
+        box.setText("Minecraft no pudo arrancar.")
+        box.setInformativeText(message)
+        report_btn = box.addButton("Reportar problema", QMessageBox.ButtonRole.ActionRole)
+        box.addButton("Cerrar", QMessageBox.ButtonRole.AcceptRole)
+        box.exec()
+        if box.clickedButton() is report_btn:
+            self.open_report_dialog()
         if self.game_process:
             self.game_process.deleteLater()
         self.game_process = None
@@ -4247,6 +4567,12 @@ class MainWindow(QMainWindow):
         self.settings.update(**dialog.values())
         self.settings.save()
         self.status.setText("Ajustes guardados.")
+
+    def open_report_dialog(self) -> None:
+        if self._busy():
+            return
+        dialog = ReportDialog(self, self)
+        dialog.exec()
 
     # ------------------------------------------------------------ shut down
     def closeEvent(self, event) -> None:

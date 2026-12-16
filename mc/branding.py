@@ -9,7 +9,7 @@ from __future__ import annotations
 
 APP_NAME = "TimeBlock Launcher"
 APP_SLUG = "timeblock"
-APP_VERSION = "1.0.10"
+APP_VERSION = "1.0.11"
 APP_TAGLINE = "Launcher de Minecraft Java"
 APP_DESCRIPTION = "Launcher de Minecraft Java · instancias, mods y cuentas"
 
@@ -27,3 +27,5 @@ UPDATE_MANIFEST_URL = ""
 
 # Enlace genérico para la página de descargas si la API no lo trae.
 RELEASES_URL = "https://github.com/craftime541-hub/timeblock-launcher/releases"
+ISSUES_URL = "https://github.com/craftime541-hub/timeblock-launcher/issues"
+NEW_ISSUE_URL = "https://github.com/craftime541-hub/timeblock-launcher/issues/new"

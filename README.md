@@ -327,6 +327,17 @@ Ajustes), muestra un aviso con **Ver novedades** y **Omitir**, y el botón
 **Actualizar** de la barra lateral permite comprobarlo a mano. Por ahora solo
 abre la página de descarga; no ejecuta binarios automáticamente.
 
+## Reportar problemas
+
+Si algo falla, dentro del launcher usa el bot?n **Reportar** (barra lateral) o el
+bot?n **Reportar problema** cuando aparece un error/crash. El formulario permite:
+
+- escribir qu? pas? y c?mo reproducirlo,
+- adjuntar capturas,
+- generar un ZIP con capturas y logs para subir a GitHub.
+
+Issues: https://github.com/craftime541-hub/timeblock-launcher/issues
+
 ## Roadmap
 
 1. **Login Microsoft**: implementado con device code (Xbox Live, XSTS,
